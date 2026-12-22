@@ -17,6 +17,9 @@ import {
   Lock,
   CloudUpload,
   Share2,
+  Divide,
+  Highlighter,
+  Check,
 } from 'lucide-react';
 import {
   ActiveTool,
@@ -31,7 +34,7 @@ import {
   Person,
   SPECIAL_COLORS,
 } from '../types';
-import { computeBillSummary } from '../utils/math';
+import { computeBillSummary, formatCurrency } from '../utils/math';
 import {
   DetectedPrice,
   matchBoxToDetectedPrice,
@@ -247,9 +250,59 @@ export const BillEditor: React.FC<BillEditorProps> = ({
     onUpdateBill({ ...next, updatedAt: Date.now() });
   };
 
+  const isEvenMode = bill.billSplitMode === 'even';
+
+  const evenSelectedIds = useMemo(() => {
+    if (bill.evenSplitPersonIds && bill.evenSplitPersonIds.length > 0) {
+      return new Set(bill.evenSplitPersonIds);
+    }
+    return new Set(people.map((p) => p.id));
+  }, [bill.evenSplitPersonIds, people]);
+
+  const toggleEvenPerson = (personId: string) => {
+    if (readOnly) return;
+    const current = new Set(evenSelectedIds);
+    if (current.has(personId)) {
+      if (current.size <= 1) return; // keep at least 1 person selected
+      current.delete(personId);
+    } else {
+      current.add(personId);
+    }
+    patchBill((cur) => ({
+      ...cur,
+      evenSplitPersonIds: Array.from(current),
+    }));
+  };
+
+  const setBillSplitMode = (mode: 'itemized' | 'even') => {
+    if (readOnly) return;
+    patchBill((cur) => ({
+      ...cur,
+      billSplitMode: mode,
+      evenSplitPersonIds:
+        mode === 'even' && (!cur.evenSplitPersonIds || cur.evenSplitPersonIds.length === 0)
+          ? people.map((p) => p.id)
+          : cur.evenSplitPersonIds,
+    }));
+    if (mode === 'even' && activeTool.type === 'person') {
+      setActiveTool({ type: 'total' });
+    }
+  };
+
   const summary = useMemo(
-    () => computeBillSummary(bill.highlights, people, bill.manualTotal, bill.manualTip),
-    [bill.highlights, people, bill.manualTotal, bill.manualTip]
+    () =>
+      computeBillSummary(bill.highlights, people, bill.manualTotal, bill.manualTip, {
+        billSplitMode: bill.billSplitMode,
+        evenSplitPersonIds: bill.evenSplitPersonIds,
+      }),
+    [
+      bill.highlights,
+      people,
+      bill.manualTotal,
+      bill.manualTip,
+      bill.billSplitMode,
+      bill.evenSplitPersonIds,
+    ]
   );
 
   const selectedHighlight = useMemo(
@@ -622,8 +675,220 @@ export const BillEditor: React.FC<BillEditorProps> = ({
         </div>
       </header>
 
+      {/* Mode Switcher Bar: Itemized Highlighter vs Split Total (÷) */}
+      {!readOnly && (
+        <div className="flex shrink-0 items-center justify-center border-b border-slate-800/80 bg-slate-900/60 px-3 py-1.5">
+          <div className="grid w-full max-w-sm grid-cols-2 gap-1 rounded-xl bg-slate-950 p-1 ring-1 ring-slate-800">
+            <button
+              type="button"
+              onClick={() => setBillSplitMode('itemized')}
+              className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-semibold transition ${
+                !isEvenMode
+                  ? 'bg-amber-400 text-slate-950 shadow-sm'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Highlighter className="h-3.5 w-3.5" />
+              Itemized
+            </button>
+            <button
+              type="button"
+              onClick={() => setBillSplitMode('even')}
+              className={`flex items-center justify-center gap-1.5 rounded-lg py-1.5 text-xs font-semibold transition ${
+                isEvenMode
+                  ? 'bg-amber-400 text-slate-950 shadow-sm'
+                  : 'text-slate-400 hover:text-white'
+              }`}
+            >
+              <Divide className="h-3.5 w-3.5" />
+              Split Total
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main Content */}
-      {!imageUrl ? (
+      {!imageUrl && isEvenMode ? (
+        <div className="flex flex-1 min-h-0 flex-col lg:flex-row">
+          <main className="flex-1 overflow-y-auto p-4 sm:p-6">
+            <div className="mx-auto max-w-md space-y-5">
+              {/* Total Amount Card */}
+              <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4 space-y-4">
+                <div>
+                  <label className="mb-1.5 block text-xs font-semibold uppercase tracking-wider text-slate-400">
+                    Total Amount
+                  </label>
+                  <div className="relative">
+                    <span className="pointer-events-none absolute left-4 top-1/2 -translate-y-1/2 font-mono text-2xl text-slate-400">
+                      $
+                    </span>
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      enterKeyHint="done"
+                      step="0.01"
+                      min="0"
+                      disabled={readOnly}
+                      value={bill.manualTotal !== null ? bill.manualTotal : ''}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        if (v.trim() === '') {
+                          patchBill((cur) => ({ ...cur, manualTotal: null }));
+                        } else {
+                          const n = parseFloat(v);
+                          if (!Number.isNaN(n) && n >= 0) {
+                            patchBill((cur) => ({ ...cur, manualTotal: n }));
+                          }
+                        }
+                      }}
+                      placeholder="0.00"
+                      className="w-full rounded-xl border border-slate-700 bg-slate-950 py-3.5 pl-10 pr-4 font-mono text-2xl font-bold text-white outline-none focus:border-amber-400"
+                    />
+                  </div>
+                </div>
+
+                {/* Optional Tip */}
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs font-medium text-slate-400">Tip:</span>
+                    {[15, 18, 20, 22].map((pct) => {
+                      const base = bill.manualTotal ?? 0;
+                      return (
+                        <button
+                          key={pct}
+                          type="button"
+                          disabled={readOnly || base <= 0}
+                          onClick={() =>
+                            patchBill((cur) => ({
+                              ...cur,
+                              manualTip: Math.round(base * (pct / 100) * 100) / 100,
+                            }))
+                          }
+                          className="rounded-lg bg-slate-800 px-2 py-1 text-xs font-semibold text-purple-300 hover:bg-purple-500/20 disabled:opacity-35"
+                        >
+                          {pct}%
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <span className="text-xs text-slate-500">$</span>
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      step="0.01"
+                      min="0"
+                      disabled={readOnly}
+                      placeholder="0.00"
+                      value={bill.manualTip !== null ? bill.manualTip : ''}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        if (v.trim() === '') {
+                          patchBill((cur) => ({ ...cur, manualTip: null }));
+                        } else {
+                          const n = parseFloat(v);
+                          if (!Number.isNaN(n) && n >= 0) {
+                            patchBill((cur) => ({ ...cur, manualTip: n }));
+                          }
+                        }
+                      }}
+                      className="w-20 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1.5 text-right font-mono text-xs font-semibold text-purple-300 outline-none focus:border-purple-400"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Split Between People Selector */}
+              <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
+                      Split Evenly Between ({evenSelectedIds.size})
+                    </h3>
+                    {summary.effectiveTotal > 0 && evenSelectedIds.size > 0 && (
+                      <p className="mt-0.5 font-mono text-sm font-bold text-amber-300">
+                        {formatCurrency(summary.effectiveTotal / evenSelectedIds.size)} each
+                      </p>
+                    )}
+                  </div>
+                  {!readOnly && (
+                    <button
+                      type="button"
+                      onClick={() => setShowPeopleModal(true)}
+                      className="flex items-center gap-1 rounded-xl border border-dashed border-slate-700 px-3 py-1.5 text-xs font-semibold text-slate-300 hover:border-amber-400/60 hover:text-amber-300"
+                    >
+                      <Plus className="h-3.5 w-3.5" /> Add Person
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {people.map((person) => {
+                    const included = evenSelectedIds.has(person.id);
+                    return (
+                      <button
+                        key={person.id}
+                        type="button"
+                        disabled={readOnly}
+                        onClick={() => toggleEvenPerson(person.id)}
+                        className={`flex h-10 items-center gap-2 rounded-full border px-3.5 text-sm font-semibold transition active:scale-95 ${
+                          included
+                            ? 'border-amber-400/60 bg-slate-800 text-white'
+                            : 'border-slate-800 bg-slate-950 text-slate-500 opacity-60 hover:opacity-100'
+                        }`}
+                      >
+                        <span
+                          className="h-3 w-3 rounded-full"
+                          style={{ backgroundColor: person.color }}
+                        />
+                        <span>{person.name}</span>
+                        {included && <Check className="h-3.5 w-3.5 text-amber-400" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Optional Receipt Photo Attachment */}
+              {!readOnly && (
+                <div className="flex items-center gap-2">
+                  {canUseLiveCamera ? (
+                    <button
+                      type="button"
+                      onClick={() => setShowCameraModal(true)}
+                      className="flex flex-1 items-center justify-center gap-2 rounded-xl border border-dashed border-slate-700 py-3 text-xs font-semibold text-slate-300 hover:border-amber-400/50 hover:text-amber-300"
+                    >
+                      <Camera className="h-4 w-4" /> Attach Receipt Photo
+                    </button>
+                  ) : (
+                    <label className="flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-xl border border-dashed border-slate-700 py-3 text-xs font-semibold text-slate-300 hover:border-amber-400/50 hover:text-amber-300">
+                      <Camera className="h-4 w-4" /> Attach Receipt Photo
+                      <input
+                        type="file"
+                        accept="image/*"
+                        {...(!isFirefoxAndroid ? { capture: 'environment' } : {})}
+                        className="sr-only"
+                        onChange={handleFileInputChange}
+                      />
+                    </label>
+                  )}
+                </div>
+              )}
+            </div>
+          </main>
+
+          <SummarySheet
+            summary={summary}
+            paidByPersonId={bill.paidByPersonId}
+            manualTotal={bill.manualTotal}
+            onChangeManualTotal={(val) => patchBill((cur) => ({ ...cur, manualTotal: val }))}
+            manualTip={bill.manualTip}
+            onChangeManualTip={(val) => patchBill((cur) => ({ ...cur, manualTip: val }))}
+            expandedMobile={expandedMobileSummary}
+            onToggleExpandedMobile={() => setExpandedMobileSummary((v) => !v)}
+          />
+        </div>
+      ) : !imageUrl ? (
         <main className="flex flex-1 flex-col items-center justify-center p-6 text-center overflow-y-auto">
           <div className="w-full max-w-sm space-y-6">
             <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-2xl bg-amber-400/15 text-amber-400 ring-1 ring-amber-400/30">
@@ -739,29 +1004,58 @@ export const BillEditor: React.FC<BillEditorProps> = ({
               </div>
             ) : (
             <div className="shrink-0 border-t border-slate-800 bg-slate-900/95 px-3 py-2.5 backdrop-blur space-y-2">
-              {/* Row 1: People highlighters (horizontally scrollable) */}
+              {/* Row 1: People highlighters (Itemized) OR Split-Between toggles (Split Total) */}
               <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
-                {people.map((person) => {
-                  const isActive =
-                    activeTool.type === 'person' && activeTool.personId === person.id;
-                  return (
-                    <button
-                      key={person.id}
-                      onClick={() => setActiveTool({ type: 'person', personId: person.id })}
-                      className={`flex h-9 shrink-0 items-center gap-2 rounded-full border px-3.5 text-sm font-semibold transition active:scale-95 ${
-                        isActive
-                          ? 'border-white bg-slate-800 text-white shadow-md'
-                          : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-700'
-                      }`}
-                    >
-                      <span
-                        className="h-3 w-3 rounded-full"
-                        style={{ backgroundColor: person.color }}
-                      />
-                      {person.name}
-                    </button>
-                  );
-                })}
+                {isEvenMode ? (
+                  <>
+                    <span className="shrink-0 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                      Split ÷{evenSelectedIds.size}:
+                    </span>
+                    {people.map((person) => {
+                      const included = evenSelectedIds.has(person.id);
+                      return (
+                        <button
+                          key={person.id}
+                          onClick={() => toggleEvenPerson(person.id)}
+                          className={`flex h-9 shrink-0 items-center gap-1.5 rounded-full border px-3 text-sm font-semibold transition active:scale-95 ${
+                            included
+                              ? 'border-amber-400/70 bg-slate-800 text-white shadow-md'
+                              : 'border-slate-800 bg-slate-950 text-slate-500 opacity-60'
+                          }`}
+                        >
+                          <span
+                            className="h-2.5 w-2.5 rounded-full"
+                            style={{ backgroundColor: person.color }}
+                          />
+                          {person.name}
+                          {included && <Check className="h-3.5 w-3.5 text-amber-400" />}
+                        </button>
+                      );
+                    })}
+                  </>
+                ) : (
+                  people.map((person) => {
+                    const isActive =
+                      activeTool.type === 'person' && activeTool.personId === person.id;
+                    return (
+                      <button
+                        key={person.id}
+                        onClick={() => setActiveTool({ type: 'person', personId: person.id })}
+                        className={`flex h-9 shrink-0 items-center gap-2 rounded-full border px-3.5 text-sm font-semibold transition active:scale-95 ${
+                          isActive
+                            ? 'border-white bg-slate-800 text-white shadow-md'
+                            : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-700'
+                        }`}
+                      >
+                        <span
+                          className="h-3 w-3 rounded-full"
+                          style={{ backgroundColor: person.color }}
+                        />
+                        {person.name}
+                      </button>
+                    );
+                  })
+                )}
 
                 <button
                   onClick={() => setShowPeopleModal(true)}

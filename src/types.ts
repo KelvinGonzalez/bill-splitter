@@ -123,6 +123,10 @@ export interface Bill {
   highlights: Highlight[];
   manualTotal: number | null;
   manualTip: number | null;
+  /** 'itemized' (default highlighter mode) or 'even' (Total / selected people) */
+  billSplitMode?: 'itemized' | 'even';
+  /** Person IDs included when billSplitMode === 'even' (empty/undefined = all people) */
+  evenSplitPersonIds?: string[];
   /** True if a receipt image is cached locally in IndexedDB */
   hasLocalImage?: boolean;
   /** True if a compressed receipt image is saved in Firestore */

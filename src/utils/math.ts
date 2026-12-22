@@ -62,16 +62,22 @@ export function getHighlightPersonAmounts(h: Highlight): Record<string, number> 
   return result;
 }
 
+export interface BillSummaryOptions {
+  billSplitMode?: 'itemized' | 'even';
+  evenSplitPersonIds?: string[];
+}
+
 /**
  * Computes the complete bill summary:
- * a + b + ... + n = itemsSum
- * itemsSum * multiplier = billTotal
+ * - Itemized mode: a + b + ... + n = itemsSum, itemsSum * multiplier = effectiveTotal
+ * - Even mode: effectiveTotal divided equally across selected people (no item highlighting needed)
  */
 export function computeBillSummary(
   highlights: Highlight[],
   people: Person[],
   manualBillTotal?: number | null,
-  manualTip?: number | null
+  manualTip?: number | null,
+  options?: BillSummaryOptions
 ): BillSummary {
   const itemHighlights = highlights.filter((h) => h.role === 'item' && h.amount !== null);
   const subtotalHighlights = highlights.filter((h) => h.role === 'subtotal' && h.amount !== null);
@@ -108,6 +114,44 @@ export function computeBillSummary(
 
   const baseTotal = billTotal !== null ? billTotal : itemsSum;
   const effectiveTotal = baseTotal + tipAmount;
+
+  // Even Split Total mode: divide effectiveTotal equally among selected people
+  if (options?.billSplitMode === 'even') {
+    const selectedIds =
+      options.evenSplitPersonIds && options.evenSplitPersonIds.length > 0
+        ? new Set(options.evenSplitPersonIds)
+        : new Set(people.map((p) => p.id));
+    const includedPeople = people.filter((p) => selectedIds.has(p.id));
+    const divisor = includedPeople.length;
+    const perBase = divisor > 0 ? baseTotal / divisor : 0;
+    const perFinal = divisor > 0 ? effectiveTotal / divisor : 0;
+    const multiplier = baseTotal > 0 ? effectiveTotal / baseTotal : 1;
+
+    const perPerson: PersonBreakdown[] = people.map((person) => {
+      const included = selectedIds.has(person.id);
+      return {
+        person,
+        itemsSubtotal: included ? perBase : 0,
+        multiplierExtra: included ? perFinal - perBase : 0,
+        finalTotal: included ? perFinal : 0,
+        itemCount: included && effectiveTotal > 0 ? 1 : 0,
+      };
+    });
+
+    return {
+      itemsSum: baseTotal,
+      highlightedSubtotal,
+      subtotalDiff: null,
+      billTotal,
+      tipAmount,
+      effectiveTotal,
+      multiplier,
+      extraPercent: (multiplier - 1) * 100,
+      perPerson,
+      unassignedItemsSum: 0,
+    };
+  }
+
   const multiplier =
     itemsSum > 0 && effectiveTotal > 0 ? effectiveTotal / itemsSum : 1;
   const extraPercent = (multiplier - 1) * 100;

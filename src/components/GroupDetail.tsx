@@ -399,10 +399,19 @@ export const GroupDetail: React.FC<GroupDetailProps> = ({
                       bill.highlights,
                       group.people,
                       bill.manualTotal,
-                      bill.manualTip
+                      bill.manualTip,
+                      {
+                        billSplitMode: bill.billSplitMode,
+                        evenSplitPersonIds: bill.evenSplitPersonIds,
+                      }
                     );
                     const payer = personById.get(bill.paidByPersonId);
+                    const isEvenSplit = bill.billSplitMode === 'even';
                     const itemCount = bill.highlights.filter((h) => h.role === 'item').length;
+                    const evenCount =
+                      bill.evenSplitPersonIds && bill.evenSplitPersonIds.length > 0
+                        ? bill.evenSplitPersonIds.length
+                        : group.people.length;
                     const dateStr = new Date(bill.createdAt).toLocaleDateString(undefined, {
                       month: 'short',
                       day: 'numeric',
@@ -430,7 +439,9 @@ export const GroupDetail: React.FC<GroupDetailProps> = ({
                               </span>
                             )}
                             <span>
-                              {itemCount} {itemCount === 1 ? 'item' : 'items'}
+                              {isEvenSplit
+                                ? `Even split ÷ ${evenCount}`
+                                : `${itemCount} ${itemCount === 1 ? 'item' : 'items'}`}
                             </span>
                             {bill.createdByName &&
                               authUser &&

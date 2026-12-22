@@ -86,7 +86,11 @@ export function computeGroupSettlement(
       bill.highlights,
       people,
       bill.manualTotal,
-      bill.manualTip
+      bill.manualTip,
+      {
+        billSplitMode: bill.billSplitMode,
+        evenSplitPersonIds: bill.evenSplitPersonIds,
+      }
     );
     const total = summary.effectiveTotal;
     if (total <= 0) continue;

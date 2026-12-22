@@ -345,7 +345,10 @@ export default function App() {
 
   const computeSummaryStats = (group: Group, billsForGroup: Bill[]) => {
     const total = billsForGroup.reduce((sum, b) => {
-      const s = computeBillSummary(b.highlights, group.people, b.manualTotal, b.manualTip);
+      const s = computeBillSummary(b.highlights, group.people, b.manualTotal, b.manualTip, {
+        billSplitMode: b.billSplitMode,
+        evenSplitPersonIds: b.evenSplitPersonIds,
+      });
       return sum + s.effectiveTotal;
     }, 0);
     return {
