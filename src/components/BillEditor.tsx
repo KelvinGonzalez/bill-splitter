@@ -509,17 +509,17 @@ export const BillEditor: React.FC<BillEditorProps> = ({
   return (
     <div className="flex h-full w-full flex-col bg-slate-950 text-slate-100">
       {/* Top Navigation Bar */}
-      <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/95 px-2.5 py-2 backdrop-blur">
+      <header className="flex h-16 shrink-0 items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/95 px-2.5 py-2 backdrop-blur">
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
           <button
             onClick={onBack}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-300 hover:bg-slate-800 hover:text-white"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-300 hover:bg-slate-800 hover:text-white"
             aria-label="Back to group"
           >
             <ArrowLeft className="h-5 w-5" />
           </button>
           {readOnly ? (
-            <span className="min-w-0 flex-1 truncate px-1.5 text-sm font-bold text-white">
+            <span className="min-w-0 flex-1 truncate px-1.5 text-base font-bold text-white">
               {bill.title}
             </span>
           ) : (
@@ -528,31 +528,31 @@ export const BillEditor: React.FC<BillEditorProps> = ({
               value={bill.title}
               onChange={(e) => patchBill((cur) => ({ ...cur, title: e.target.value }))}
               placeholder="Bill title..."
-              className="min-w-0 flex-1 truncate rounded-lg bg-transparent px-1.5 py-1 text-sm font-bold text-white outline-none focus:bg-slate-800"
+              className="min-w-0 flex-1 truncate rounded-lg bg-transparent px-1.5 py-1 text-base font-bold text-white outline-none focus:bg-slate-800"
             />
           )}
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
           {readOnly ? (
-            <span className="flex h-8 items-center gap-1 rounded-full bg-slate-800 px-2.5 text-[11px] font-medium text-slate-300">
-              <Lock className="h-3 w-3 text-amber-400" />
+            <span className="flex h-9 items-center gap-1.5 rounded-full bg-slate-800 px-3 text-xs font-medium text-slate-300">
+              <Lock className="h-3.5 w-3.5 text-amber-400" />
               View only
             </span>
           ) : (
             <>
               {/* Paid By selector */}
               <label
-                className="flex h-9 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2 text-xs text-slate-300"
+                className="flex h-10 items-center gap-1 rounded-xl border border-slate-700 bg-slate-800/80 px-2.5 text-xs text-slate-300"
                 title="Who paid this bill?"
               >
-                <Wallet className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                <Wallet className="h-4 w-4 text-emerald-400 shrink-0" />
                 <select
                   value={bill.paidByPersonId}
                   onChange={(e) =>
                     patchBill((cur) => ({ ...cur, paidByPersonId: e.target.value }))
                   }
-                  className="max-w-[82px] bg-transparent text-xs font-semibold text-white outline-none cursor-pointer"
+                  className="max-w-[84px] bg-transparent text-xs font-semibold text-white outline-none cursor-pointer"
                 >
                   {people.map((p) => (
                     <option key={p.id} value={p.id} className="bg-slate-900 text-white">
@@ -566,13 +566,13 @@ export const BillEditor: React.FC<BillEditorProps> = ({
                 <button
                   onClick={onSyncBill}
                   disabled={syncing}
-                  className="flex h-9 items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2 text-xs font-semibold text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
-                  title="Upload latest changes to Google Drive"
+                  className="flex h-10 items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/15 px-2.5 text-xs font-semibold text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
+                  title="Upload latest changes"
                 >
                   {syncing ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <Loader2 className="h-4 w-4 animate-spin" />
                   ) : (
-                    <CloudUpload className="h-3.5 w-3.5" />
+                    <CloudUpload className="h-4 w-4" />
                   )}
                   <span className="hidden sm:inline">{syncing ? 'Saving...' : 'Sync'}</span>
                 </button>
@@ -581,24 +581,24 @@ export const BillEditor: React.FC<BillEditorProps> = ({
               {onOpenShare && (
                 <button
                   onClick={onOpenShare}
-                  className={`flex h-9 items-center gap-1 rounded-lg border px-2 text-xs font-semibold transition active:scale-95 ${
+                  className={`flex h-10 items-center gap-1.5 rounded-xl border px-2.5 text-xs font-semibold transition active:scale-95 ${
                     isDriveSynced
                       ? 'border-sky-500/40 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
                       : 'border-slate-700 bg-slate-800/80 text-slate-200 hover:bg-slate-800'
                   }`}
-                  title="Share receipt via Google Drive link"
+                  title="Share receipt link"
                 >
-                  <Share2 className="h-3.5 w-3.5" />
+                  <Share2 className="h-4 w-4" />
                   <span className="hidden sm:inline">Share</span>
                 </button>
               )}
 
               {imageUrl && (
                 <label
-                  className="flex h-9 cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+                  className="flex h-10 cursor-pointer items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-800"
                   title="Replace receipt image"
                 >
-                  <Camera className="h-3.5 w-3.5" />
+                  <Camera className="h-4 w-4" />
                   <span className="hidden sm:inline">Replace</span>
                   <input
                     type="file"
@@ -611,10 +611,10 @@ export const BillEditor: React.FC<BillEditorProps> = ({
 
               <button
                 onClick={() => setShowPeopleModal(true)}
-                className="flex h-9 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-2 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+                className="flex h-10 items-center gap-1 rounded-xl border border-slate-700 bg-slate-800/80 px-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-800"
                 title="Manage people"
               >
-                <Users className="h-3.5 w-3.5 text-amber-400" />
+                <Users className="h-4 w-4 text-amber-400" />
                 <span>{people.length}</span>
               </button>
             </>
@@ -738,9 +738,9 @@ export const BillEditor: React.FC<BillEditorProps> = ({
                 </span>
               </div>
             ) : (
-            <div className="shrink-0 border-t border-slate-800 bg-slate-900/95 px-2.5 py-2 backdrop-blur space-y-1.5">
+            <div className="shrink-0 border-t border-slate-800 bg-slate-900/95 px-3 py-2.5 backdrop-blur space-y-2">
               {/* Row 1: People highlighters (horizontally scrollable) */}
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+              <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
                 {people.map((person) => {
                   const isActive =
                     activeTool.type === 'person' && activeTool.personId === person.id;
@@ -748,14 +748,14 @@ export const BillEditor: React.FC<BillEditorProps> = ({
                     <button
                       key={person.id}
                       onClick={() => setActiveTool({ type: 'person', personId: person.id })}
-                      className={`flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition active:scale-95 ${
+                      className={`flex h-9 shrink-0 items-center gap-2 rounded-full border px-3.5 text-sm font-semibold transition active:scale-95 ${
                         isActive
                           ? 'border-white bg-slate-800 text-white shadow-md'
                           : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-700'
                       }`}
                     >
                       <span
-                        className="h-2.5 w-2.5 rounded-full"
+                        className="h-3 w-3 rounded-full"
                         style={{ backgroundColor: person.color }}
                       />
                       {person.name}
@@ -765,19 +765,19 @@ export const BillEditor: React.FC<BillEditorProps> = ({
 
                 <button
                   onClick={() => setShowPeopleModal(true)}
-                  className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full border border-dashed border-slate-700 text-slate-400 hover:border-slate-500 hover:text-white"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-dashed border-slate-700 text-slate-400 hover:border-slate-500 hover:text-white"
                   title="Add person"
                 >
-                  <Plus className="h-3.5 w-3.5" />
+                  <Plus className="h-4 w-4" />
                 </button>
               </div>
 
               {/* Row 2: Special highlighters + Pan, Erase, Undo (always visible) */}
-              <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <button
                     onClick={() => setActiveTool({ type: 'total' })}
-                    className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition active:scale-95 ${
+                    className={`flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition active:scale-95 ${
                       activeTool.type === 'total'
                         ? 'border-rose-400 bg-rose-500/20 text-rose-200'
                         : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-700'
@@ -792,7 +792,7 @@ export const BillEditor: React.FC<BillEditorProps> = ({
 
                   <button
                     onClick={() => setActiveTool({ type: 'tip' })}
-                    className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition active:scale-95 ${
+                    className={`flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition active:scale-95 ${
                       activeTool.type === 'tip'
                         ? 'border-purple-400 bg-purple-500/20 text-purple-200'
                         : 'border-slate-800 bg-slate-950 text-slate-300 hover:border-slate-700'
@@ -807,7 +807,7 @@ export const BillEditor: React.FC<BillEditorProps> = ({
 
                   <button
                     onClick={() => setActiveTool({ type: 'subtotal' })}
-                    className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition active:scale-95 ${
+                    className={`flex h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-semibold transition active:scale-95 ${
                       activeTool.type === 'subtotal'
                         ? 'border-slate-400 bg-slate-700/60 text-white'
                         : 'border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-700'
@@ -824,36 +824,36 @@ export const BillEditor: React.FC<BillEditorProps> = ({
                 <div className="flex items-center gap-1.5">
                   <button
                     onClick={() => setActiveTool({ type: 'pan' })}
-                    className={`flex h-7 items-center gap-1 rounded-full border px-2.5 text-xs font-semibold transition active:scale-95 ${
+                    className={`flex h-9 items-center gap-1 rounded-full border px-3 text-xs font-semibold transition active:scale-95 ${
                       activeTool.type === 'pan'
                         ? 'border-amber-400 bg-amber-400/20 text-amber-300'
                         : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-white'
                     }`}
                     title="Pan / Move receipt"
                   >
-                    <Hand className="h-3.5 w-3.5" />
+                    <Hand className="h-4 w-4" />
                     <span className="hidden sm:inline">Pan</span>
                   </button>
 
                   <button
                     onClick={() => setActiveTool({ type: 'erase' })}
-                    className={`flex h-7 w-7 items-center justify-center rounded-full border transition active:scale-95 ${
+                    className={`flex h-9 w-9 items-center justify-center rounded-full border transition active:scale-95 ${
                       activeTool.type === 'erase'
                         ? 'border-rose-400 bg-rose-500/20 text-rose-300'
                         : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-white'
                     }`}
                     title="Tap a highlight to erase"
                   >
-                    <Eraser className="h-3.5 w-3.5" />
+                    <Eraser className="h-4 w-4" />
                   </button>
 
                   <button
                     onClick={handleUndo}
                     disabled={bill.highlights.length === 0}
-                    className="flex h-7 w-7 items-center justify-center rounded-full border border-slate-800 bg-slate-950 text-slate-300 transition hover:border-slate-700 hover:text-white active:scale-95 disabled:opacity-35"
+                    className="flex h-9 w-9 items-center justify-center rounded-full border border-slate-800 bg-slate-950 text-slate-300 transition hover:border-slate-700 hover:text-white active:scale-95 disabled:opacity-35"
                     title="Undo last highlight"
                   >
-                    <Undo2 className="h-3.5 w-3.5" />
+                    <Undo2 className="h-4 w-4" />
                   </button>
                 </div>
               </div>

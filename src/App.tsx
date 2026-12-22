@@ -7,6 +7,7 @@ import {
   Group,
   PERSON_PALETTE,
   Person,
+  SavedGroupRef,
   SettlementPayment,
   UserProfile,
 } from './types';
@@ -35,8 +36,7 @@ import {
   saveCloudUserProfile,
   saveLocalUserProfile,
   subscribeAuthState,
-  subscribeToCloudGroup,
-  subscribeToUserGroups,
+  subscribeToCloudGroupDoc,
   syncBillToCloud,
   syncGroupMetaToCloud,
   syncPaymentToCloud,
@@ -105,7 +105,48 @@ export default function App() {
     return subscribeAuthState(setAuthUser);
   }, []);
 
-  // Load/merge user's cloud profile when signed in (displayName + global paymentApps)
+  // Helper to record or remove a cloud-synced group in the user's `users/{uid}` index (1-read restore on new devices)
+  const upsertUserJoinedGroup = (group: Group, user: AuthUser | null = authUser) => {
+    if (!user || !group.cloudSynced) return;
+    const ref: SavedGroupRef = {
+      id: group.id,
+      name: group.name,
+      isSingleBill: group.isSingleBill,
+      hostUid: group.hostUid,
+      createdAt: group.createdAt,
+      updatedAt: group.updatedAt,
+    };
+    setUserProfile((prev) => {
+      const existing = prev.joinedGroups ?? [];
+      const nextList = [ref, ...existing.filter((r) => r.id !== group.id)];
+      const nextProfile: UserProfile = {
+        ...prev,
+        joinedGroups: nextList,
+        updatedAt: Date.now(),
+      };
+      saveLocalUserProfile(nextProfile);
+      void saveCloudUserProfile(user.uid, nextProfile);
+      return nextProfile;
+    });
+  };
+
+  const removeUserJoinedGroup = (groupId: string, user: AuthUser | null = authUser) => {
+    if (!user) return;
+    setUserProfile((prev) => {
+      const existing = prev.joinedGroups ?? [];
+      if (!existing.some((r) => r.id === groupId)) return prev;
+      const nextProfile: UserProfile = {
+        ...prev,
+        joinedGroups: existing.filter((r) => r.id !== groupId),
+        updatedAt: Date.now(),
+      };
+      saveLocalUserProfile(nextProfile);
+      void saveCloudUserProfile(user.uid, nextProfile);
+      return nextProfile;
+    });
+  };
+
+  // Load/merge user's cloud profile when signed in (1 single read restores name, paymentApps, AND joinedGroups!)
   useEffect(() => {
     if (!authUser) return;
     let cancelled = false;
@@ -113,23 +154,61 @@ export default function App() {
       const remote = await loadCloudUserProfile(authUser.uid);
       if (cancelled) return;
       const local = getLocalUserProfile();
-      if (remote && remote.updatedAt >= local.updatedAt) {
-        const merged: UserProfile = {
-          displayName: remote.displayName || authUser.name.split(' ')[0] || 'Me',
-          paymentApps: remote.paymentApps,
-          updatedAt: remote.updatedAt || Date.now(),
-        };
-        saveLocalUserProfile(merged);
-        setUserProfile(merged);
-      } else {
-        const merged: UserProfile = {
-          displayName: local.displayName || authUser.name.split(' ')[0] || 'Me',
-          paymentApps: local.paymentApps,
-          updatedAt: local.updatedAt || Date.now(),
-        };
-        saveLocalUserProfile(merged);
-        setUserProfile(merged);
+      const useRemote = Boolean(remote && remote.updatedAt >= local.updatedAt);
+
+      // Union joinedGroups from both local & remote so nothing is lost across devices
+      const refById = new Map<string, SavedGroupRef>();
+      for (const r of local.joinedGroups ?? []) refById.set(r.id, r);
+      for (const r of remote?.joinedGroups ?? []) {
+        const cur = refById.get(r.id);
+        if (!cur || r.updatedAt >= cur.updatedAt) refById.set(r.id, r);
+      }
+      const mergedRefs = Array.from(refById.values()).sort((a, b) => b.updatedAt - a.updatedAt);
+
+      const merged: UserProfile = {
+        displayName:
+          (useRemote ? remote!.displayName : local.displayName) ||
+          authUser.name.split(' ')[0] ||
+          'Me',
+        paymentApps: useRemote ? remote!.paymentApps : local.paymentApps,
+        joinedGroups: mergedRefs,
+        updatedAt: Math.max(remote?.updatedAt ?? 0, local.updatedAt, Date.now()),
+      };
+      saveLocalUserProfile(merged);
+      setUserProfile(merged);
+      if (!remote || mergedRefs.length !== (remote.joinedGroups?.length ?? 0)) {
         void saveCloudUserProfile(authUser.uid, merged);
+      }
+
+      // Restore any cloud groups from `joinedGroups` that aren't in this device's IndexedDB yet
+      // (0 extra Firestore reads — tapping the card will stream the full doc!)
+      if (mergedRefs.length > 0) {
+        const existingLocal = await getAllGroups();
+        if (cancelled) return;
+        const localIds = new Set(existingLocal.map((g) => g.id));
+        const restoredStubs: Group[] = [];
+        for (const ref of mergedRefs) {
+          if (localIds.has(ref.id)) continue;
+          const stub: Group = {
+            id: ref.id,
+            name: ref.name,
+            createdAt: ref.createdAt,
+            updatedAt: ref.updatedAt,
+            isSingleBill: ref.isSingleBill,
+            hostUid: ref.hostUid,
+            cloudSynced: true,
+            people: [],
+          };
+          await saveGroup(stub);
+          restoredStubs.push(stub);
+        }
+        if (restoredStubs.length > 0) {
+          setGroups((prev) => {
+            const ids = new Set(prev.map((g) => g.id));
+            const additions = restoredStubs.filter((s) => !ids.has(s.id));
+            return [...prev, ...additions].sort((a, b) => b.updatedAt - a.updatedAt);
+          });
+        }
       }
     })();
     return () => {
@@ -137,30 +216,7 @@ export default function App() {
     };
   }, [authUser?.uid]);
 
-  // Stream all cloud-synced groups the signed-in user belongs to on the Home Screen
-  useEffect(() => {
-    if (!authUser) return;
-    return subscribeToUserGroups(authUser.uid, (remoteGroups) => {
-      const remoteIds = new Set(remoteGroups.map((g) => g.id));
-      for (const g of remoteGroups) {
-        void saveGroup(g);
-      }
-      setGroups((prev) => {
-        // Deduplicate by ID: never keep a local copy whose ID is already in remoteGroups!
-        const keptLocal: Group[] = [];
-        for (const g of prev) {
-          if (remoteIds.has(g.id)) continue;
-          if (!g.cloudSynced) {
-            keptLocal.push(g);
-          } else {
-            // Previously cloud-synced group was deleted in Firestore -> prune locally
-            void deleteGroupCascade(g.id);
-          }
-        }
-        return [...keptLocal, ...remoteGroups].sort((a, b) => b.updatedAt - a.updatedAt);
-      });
-    });
-  }, [authUser?.uid]);
+  // Home page stays 100% local (0 Firestore reads/streams until you open a group or quick split)
 
   // Listen for #/join?groupId=... invite links
   useEffect(() => {
@@ -189,29 +245,37 @@ export default function App() {
     [groups, activeGroupId]
   );
 
-  // Real-time Firestore listener whenever viewing a cloud-synced group!
+  // Stream ONLY ONE single Firestore document (`groups/{id}`) while viewing a synced group!
   useEffect(() => {
     if (!activeGroup?.cloudSynced || !authUser) return;
+    const gid = activeGroup.id;
 
-    return subscribeToCloudGroup(activeGroup.id, {
-      onGroup: (remoteGroup) => {
+    return subscribeToCloudGroupDoc(gid, {
+      onUpdate: ({ group: remoteGroup, bills: remoteBills, payments: remotePayments }) => {
         void saveGroup(remoteGroup);
+        void replaceBillsForGroup(gid, remoteBills);
+        void replacePaymentsForGroup(gid, remotePayments);
+
         setGroups((prev) =>
           prev
-            .map((g) => (g.id === remoteGroup.id ? remoteGroup : g))
+            .map((g) => (g.id === gid ? remoteGroup : g))
             .sort((a, b) => b.updatedAt - a.updatedAt)
         );
+        setAllBills((prev) => [...prev.filter((b) => b.groupId !== gid), ...remoteBills]);
+        setGroupPayments(remotePayments);
+
+        // If a Quick Split stub was opened on a new device, auto-select its single bill once streamed
+        if (remoteGroup.isSingleBill && remoteBills[0]) {
+          setActiveBillId((cur) => cur ?? remoteBills[0].id);
+        }
       },
-      onBills: (remoteBills) => {
-        void replaceBillsForGroup(activeGroup.id, remoteBills);
-        setAllBills((prev) => [
-          ...prev.filter((b) => b.groupId !== activeGroup.id),
-          ...remoteBills,
-        ]);
-      },
-      onPayments: (remotePayments) => {
-        void replacePaymentsForGroup(activeGroup.id, remotePayments);
-        setGroupPayments(remotePayments.sort((a, b) => b.createdAt - a.createdAt));
+      onDeleted: () => {
+        void deleteGroupCascade(gid);
+        removeUserJoinedGroup(gid);
+        setGroups((prev) => prev.filter((g) => g.id !== gid));
+        setAllBills((prev) => prev.filter((b) => b.groupId !== gid));
+        setActiveGroupId(null);
+        setActiveBillId(null);
       },
     });
   }, [activeGroup?.id, activeGroup?.cloudSynced, authUser?.uid]);
@@ -241,10 +305,14 @@ export default function App() {
   };
 
   const handleSaveProfile = async (nextProfile: UserProfile) => {
-    saveLocalUserProfile(nextProfile);
-    setUserProfile(nextProfile);
+    const merged: UserProfile = {
+      ...nextProfile,
+      joinedGroups: userProfile.joinedGroups ?? [],
+    };
+    saveLocalUserProfile(merged);
+    setUserProfile(merged);
     if (authUser) {
-      void saveCloudUserProfile(authUser.uid, nextProfile);
+      void saveCloudUserProfile(authUser.uid, merged);
       // Propagate updated payment apps to any group where this user has claimed a person
       const updatedGroups: Group[] = [];
       for (const g of groups) {
@@ -322,6 +390,7 @@ export default function App() {
   const handleDeleteGroup = async (groupId: string) => {
     const target = groups.find((g) => g.id === groupId);
     await deleteGroupCascade(groupId);
+    removeUserJoinedGroup(groupId);
     setGroups((prev) => prev.filter((g) => g.id !== groupId));
     setAllBills((prev) => prev.filter((b) => b.groupId !== groupId));
     if (activeGroupId === groupId) {
@@ -509,6 +578,7 @@ export default function App() {
         const without = prev.filter((g) => g.id !== res.group.id);
         return [res.group, ...without].sort((a, b) => b.updatedAt - a.updatedAt);
       });
+      upsertUserJoinedGroup(res.group);
       setAllBills((prev) => [
         ...prev.filter((b) => b.groupId !== res.group.id),
         ...res.bills,
@@ -536,6 +606,7 @@ export default function App() {
           : [joined, ...prev];
         return next.sort((a, b) => b.updatedAt - a.updatedAt);
       });
+      upsertUserJoinedGroup(joined);
       setAllBills((prev) => [...prev.filter((b) => b.groupId !== joined.id), ...bills]);
       setGroupPayments(payments);
 

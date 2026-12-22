@@ -15,9 +15,20 @@ export const PAYMENT_APP_LABELS: Record<PaymentApp, string> = {
   cash: 'Cash',
 };
 
+export interface SavedGroupRef {
+  id: string;
+  name: string;
+  isSingleBill?: boolean;
+  hostUid?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface UserProfile {
   displayName: string;
   paymentApps: PaymentApp[];
+  /** Lightweight index of synced groups/quick splits so switching devices restores Home in 1 read */
+  joinedGroups?: SavedGroupRef[];
   updatedAt: number;
 }
 

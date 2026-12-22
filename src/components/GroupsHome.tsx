@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
-import { Plus, Receipt, Users, ChevronRight, Trash2, Sparkles, X, Cloud, LogOut, User } from 'lucide-react';
+import { Plus, Users, ChevronRight, Trash2, Sparkles, X, Cloud, LogOut, User } from 'lucide-react';
 import { AuthUser, Bill, Group, UserProfile } from '../types';
-import { computeBillSummary, formatCurrency } from '../utils/math';
 
 interface GroupsHomeProps {
   groups: Group[];
@@ -49,21 +48,7 @@ export const GroupsHome: React.FC<GroupsHomeProps> = ({
   const regularGroups = groups.filter((g) => !g.isSingleBill);
   const quickSplits = groups.filter((g) => g.isSingleBill);
 
-  const getGroupStats = (group: Group) => {
-    const bills = allBills.filter((b) => b.groupId === group.id);
-    if (bills.length > 0) {
-      const total = bills.reduce((sum, b) => {
-        const s = computeBillSummary(b.highlights, group.people, b.manualTotal, b.manualTip);
-        return sum + s.effectiveTotal;
-      }, 0);
-      return { count: bills.length, total, firstBill: bills[0] };
-    }
-    return {
-      count: group.summaryBillCount ?? 0,
-      total: group.summaryTotalSpend ?? 0,
-      firstBill: undefined,
-    };
-  };
+  const getFirstBill = (group: Group) => allBills.find((b) => b.groupId === group.id);
 
   const myDisplayName =
     userProfile.displayName || authUser?.name?.split(' ')[0] || 'Me';
@@ -71,46 +56,48 @@ export const GroupsHome: React.FC<GroupsHomeProps> = ({
   return (
     <div className="flex h-full w-full flex-col bg-slate-950 text-slate-100">
       {/* Header */}
-      <header className="flex h-14 shrink-0 items-center justify-between border-b border-slate-800 bg-slate-900/95 px-4 backdrop-blur">
+      <header className="flex h-16 shrink-0 items-center justify-between border-b border-slate-800 bg-slate-900/95 px-4 backdrop-blur">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-amber-400 text-slate-950">
-            <Receipt className="h-4 w-4 stroke-[2.5]" />
-          </div>
+          <img
+            src="./icon.svg"
+            alt="BillSplitter"
+            className="h-9 w-9 rounded-xl shadow-sm ring-1 ring-slate-700/60"
+          />
           <div>
-            <h1 className="text-sm font-bold leading-tight text-white">BillSplitter</h1>
-            <p className="text-[10px] text-slate-400">Local-first • Highlight &amp; Split</p>
+            <h1 className="text-base font-bold leading-tight text-white">BillSplitter</h1>
+            <p className="text-[11px] text-slate-400">Highlight &amp; Split</p>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-2">
           <button
             onClick={onOpenProfile}
-            className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-2.5 py-2 text-xs font-semibold text-slate-200 transition hover:text-white active:scale-95"
+            className="flex h-10 items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-3 text-sm font-semibold text-slate-200 transition hover:text-white active:scale-95"
             title="Edit your display name & global payment apps"
           >
-            <User className="h-3.5 w-3.5 text-amber-400" />
-            <span className="max-w-[72px] truncate hidden sm:inline">{myDisplayName}</span>
+            <User className="h-4 w-4 text-amber-400" />
+            <span className="max-w-[84px] truncate hidden sm:inline">{myDisplayName}</span>
           </button>
 
           <button
             onClick={onOpenCloudSettings}
-            className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-semibold transition active:scale-95 ${
+            className={`flex h-10 items-center gap-1.5 rounded-xl border px-3 text-sm font-semibold transition active:scale-95 ${
               authUser
                 ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
                 : 'border-slate-700 bg-slate-800/80 text-slate-300 hover:text-white'
             }`}
             title={authUser ? `Signed in as ${authUser.email}` : 'Sign in for Cloud Sync'}
           >
-            <Cloud className="h-3.5 w-3.5" />
+            <Cloud className="h-4 w-4" />
             <span className="hidden sm:inline">{authUser ? 'Synced' : 'Sign In'}</span>
           </button>
 
           <button
             onClick={() => setShowCreate(true)}
-            className="flex items-center gap-1.5 rounded-xl bg-amber-400 px-3 py-2 text-xs font-bold text-slate-950 hover:bg-amber-300 active:scale-95"
+            className="flex h-10 items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 text-sm font-bold text-slate-950 hover:bg-amber-300 active:scale-95"
           >
             <Plus className="h-4 w-4 stroke-[2.5]" />
-            New Group
+            <span>New</span>
           </button>
         </div>
       </header>
@@ -131,7 +118,7 @@ export const GroupsHome: React.FC<GroupsHomeProps> = ({
             </div>
             <button
               onClick={onQuickReceipt}
-              className="shrink-0 rounded-xl bg-slate-800 px-3.5 py-2.5 text-xs font-semibold text-amber-300 ring-1 ring-amber-400/30 hover:bg-slate-700 active:scale-95"
+              className="shrink-0 rounded-xl bg-slate-800 px-4 py-3 text-sm font-semibold text-amber-300 ring-1 ring-amber-400/30 hover:bg-slate-700 active:scale-95"
             >
               Split Now
             </button>
@@ -164,7 +151,6 @@ export const GroupsHome: React.FC<GroupsHomeProps> = ({
               </div>
             ) : (
               regularGroups.map((group) => {
-                const stats = getGroupStats(group);
                 const isHostOrLocal =
                   !group.cloudSynced || !group.hostUid || authUser?.uid === group.hostUid;
                 return (
@@ -173,46 +159,19 @@ export const GroupsHome: React.FC<GroupsHomeProps> = ({
                     onClick={() => onSelectGroup(group.id)}
                     className="group flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/80 p-4 transition hover:border-slate-700 hover:bg-slate-900 active:scale-[0.99]"
                   >
-                    <div className="min-w-0 space-y-1.5">
-                      <div className="flex items-center gap-2">
-                        <h3 className="truncate text-base font-bold text-white">{group.name}</h3>
-                        {group.cloudSynced && (
-                          <span
-                            className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300"
-                            title="Live cloud sync enabled"
-                          >
-                            <Cloud className="h-2.5 w-2.5" /> Live
-                          </span>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-2 text-xs text-slate-400">
-                        <span className="flex -space-x-1">
-                          {group.people.slice(0, 5).map((p) => (
-                            <span
-                              key={p.id}
-                              className="inline-block h-3 w-3 rounded-full ring-2 ring-slate-900"
-                              style={{ backgroundColor: p.color }}
-                              title={p.name}
-                            />
-                          ))}
+                    <div className="flex items-center gap-2 min-w-0">
+                      <h3 className="truncate text-base font-bold text-white">{group.name}</h3>
+                      {group.cloudSynced && (
+                        <span
+                          className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300"
+                          title="Synced to cloud"
+                        >
+                          <Cloud className="h-2.5 w-2.5" /> Live
                         </span>
-                        <span>
-                          {group.people.length} {group.people.length === 1 ? 'person' : 'people'}
-                        </span>
-                        <span className="text-slate-600">•</span>
-                        <span>
-                          {stats.count} {stats.count === 1 ? 'bill' : 'bills'}
-                        </span>
-                      </div>
+                      )}
                     </div>
 
-                    <div className="flex items-center gap-2.5 shrink-0">
-                      <div className="text-right">
-                        <div className="font-mono text-sm font-bold text-amber-300">
-                          {formatCurrency(stats.total)}
-                        </div>
-                        <div className="text-[10px] text-slate-500">total</div>
-                      </div>
+                    <div className="flex items-center gap-2 shrink-0">
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -252,8 +211,8 @@ export const GroupsHome: React.FC<GroupsHomeProps> = ({
               </div>
 
               {quickSplits.map((qs) => {
-                const stats = getGroupStats(qs);
-                const title = stats.firstBill?.title || qs.name;
+                const firstBill = getFirstBill(qs);
+                const title = firstBill?.title || qs.name;
                 const dateStr = new Date(qs.createdAt).toLocaleDateString(undefined, {
                   month: 'short',
                   day: 'numeric',
@@ -266,32 +225,20 @@ export const GroupsHome: React.FC<GroupsHomeProps> = ({
                     onClick={() => onSelectGroup(qs.id)}
                     className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-slate-800/80 bg-slate-900/50 p-3.5 transition hover:border-slate-700 hover:bg-slate-900 active:scale-[0.99]"
                   >
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex items-center gap-2">
-                        <h3 className="truncate text-sm font-bold text-white">{title}</h3>
-                        <span className="shrink-0 text-[10px] text-slate-500">{dateStr}</span>
-                      </div>
-                      <div className="flex items-center gap-2 text-xs text-slate-400">
-                        <span className="flex -space-x-1">
-                          {qs.people.slice(0, 5).map((p) => (
-                            <span
-                              key={p.id}
-                              className="inline-block h-2.5 w-2.5 rounded-full ring-2 ring-slate-900"
-                              style={{ backgroundColor: p.color }}
-                              title={p.name}
-                            />
-                          ))}
+                    <div className="flex items-center gap-2 min-w-0">
+                      <h3 className="truncate text-sm font-bold text-white">{title}</h3>
+                      {qs.cloudSynced && (
+                        <span
+                          className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300"
+                          title="Synced to cloud"
+                        >
+                          <Cloud className="h-2.5 w-2.5" /> Live
                         </span>
-                        <span>
-                          {qs.people.length} {qs.people.length === 1 ? 'person' : 'people'}
-                        </span>
-                      </div>
+                      )}
+                      <span className="shrink-0 text-[10px] text-slate-500">{dateStr}</span>
                     </div>
 
                     <div className="flex items-center gap-2 shrink-0">
-                      <span className="font-mono text-sm font-bold text-amber-300">
-                        {formatCurrency(stats.total)}
-                      </span>
                       <button
                         onClick={(e) => {
                           e.stopPropagation();

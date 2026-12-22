@@ -11,6 +11,12 @@
     overflow: hidden;
     overscroll-behavior: none;
     touch-action: manipulation;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  #root {
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
   }
 }
 

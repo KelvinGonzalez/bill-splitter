@@ -242,11 +242,11 @@ export const GroupDetail: React.FC<GroupDetailProps> = ({
   return (
     <div className="flex h-full w-full flex-col bg-slate-950 text-slate-100">
       {/* Header */}
-      <header className="flex h-14 shrink-0 items-center justify-between border-b border-slate-800 bg-slate-900/95 px-3 backdrop-blur">
+      <header className="flex h-16 shrink-0 items-center justify-between border-b border-slate-800 bg-slate-900/95 px-3 backdrop-blur">
         <div className="flex items-center gap-2 min-w-0">
           <button
             onClick={onBack}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-slate-300 hover:bg-slate-800 hover:text-white"
+            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-300 hover:bg-slate-800 hover:text-white"
             aria-label="Back to groups"
           >
             <ArrowLeft className="h-5 w-5" />
@@ -263,9 +263,9 @@ export const GroupDetail: React.FC<GroupDetailProps> = ({
                 })
               }
               placeholder="Group name..."
-              className="w-full truncate rounded-lg bg-transparent px-1 py-0.5 text-sm font-bold text-white outline-none focus:bg-slate-800"
+              className="w-full truncate rounded-lg bg-transparent px-1 py-0.5 text-base font-bold text-white outline-none focus:bg-slate-800"
             />
-            <p className="px-1 text-[11px] text-slate-400">
+            <p className="px-1 text-xs text-slate-400">
               {bills.length} {bills.length === 1 ? 'bill' : 'bills'} •{' '}
               <span className="font-mono text-amber-300">
                 {formatCurrency(settlement.totalGroupSpend)}
@@ -274,10 +274,10 @@ export const GroupDetail: React.FC<GroupDetailProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           <button
             onClick={onOpenShare}
-            className={`flex h-9 items-center gap-1 rounded-xl border px-2.5 text-xs font-semibold active:scale-95 ${
+            className={`flex h-10 items-center gap-1.5 rounded-xl border px-3 text-sm font-semibold active:scale-95 ${
               group.cloudSynced
                 ? 'border-sky-500/40 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
                 : 'border-slate-700 bg-slate-800/80 text-slate-200 hover:bg-slate-800'
@@ -285,15 +285,15 @@ export const GroupDetail: React.FC<GroupDetailProps> = ({
             title="Share & live sync group"
           >
             {group.cloudSynced ? (
-              <Cloud className="h-3.5 w-3.5" />
+              <Cloud className="h-4 w-4" />
             ) : (
-              <Share2 className="h-3.5 w-3.5" />
+              <Share2 className="h-4 w-4" />
             )}
             <span className="hidden sm:inline">{group.cloudSynced ? 'Live' : 'Share'}</span>
           </button>
           <button
             onClick={onAddBill}
-            className="flex items-center gap-1.5 rounded-xl bg-amber-400 px-3 py-2 text-xs font-bold text-slate-950 hover:bg-amber-300 active:scale-95"
+            className="flex h-10 items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 text-sm font-bold text-slate-950 hover:bg-amber-300 active:scale-95"
           >
             <Plus className="h-4 w-4 stroke-[2.5]" />
             Add Bill
@@ -323,13 +323,13 @@ export const GroupDetail: React.FC<GroupDetailProps> = ({
             <button
               key={tab.id}
               onClick={() => setActiveTab(tab.id)}
-              className={`flex flex-1 items-center justify-center gap-1.5 border-b-2 py-2.5 text-xs font-semibold transition ${
+              className={`flex flex-1 items-center justify-center gap-1.5 border-b-2 py-3 text-sm font-semibold transition ${
                 active
                   ? 'border-amber-400 text-amber-300'
                   : 'border-transparent text-slate-400 hover:text-slate-200'
               }`}
             >
-              <Icon className="h-3.5 w-3.5" />
+              <Icon className="h-4 w-4" />
               {tab.label}
             </button>
           );
