@@ -15,10 +15,17 @@ export const PAYMENT_APP_LABELS: Record<PaymentApp, string> = {
   cash: 'Cash',
 };
 
+export interface UserProfile {
+  displayName: string;
+  paymentApps: PaymentApp[];
+  updatedAt: number;
+}
+
 export interface Person {
   id: string;
   name: string;
   color: string; // Hex color used for highlighter strokes & badges
+  uid?: string;  // Linked Firebase Auth UID (identifies "You" per device)
   email?: string;
   paymentApps: PaymentApp[];
 }
@@ -141,8 +148,11 @@ export interface Group {
   hostEmail?: string;
   memberUids?: string[];
   lastSyncedAt?: number;
+  /** Cached summary stats stored on group doc so Home Screen counts are always accurate */
+  summaryBillCount?: number;
+  summaryTotalSpend?: number;
 }
 
 export const DEFAULT_PEOPLE: Person[] = [
-  { id: 'p1', name: 'You', color: PERSON_PALETTE[0], paymentApps: [] },
+  { id: 'p1', name: 'Me', color: PERSON_PALETTE[0], paymentApps: [] },
 ];

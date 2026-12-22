@@ -8,7 +8,9 @@ import {
   PERSON_PALETTE,
   Person,
   SettlementPayment,
+  UserProfile,
 } from './types';
+import { computeBillSummary } from './utils/math';
 import {
   deleteBill,
   deleteGroupCascade,
@@ -26,8 +28,12 @@ import {
   deleteBillFromCloud,
   deleteGroupFromCloud,
   deletePaymentFromCloud,
+  getLocalUserProfile,
   joinGroupFromCloud,
+  loadCloudUserProfile,
   publishGroupToCloud,
+  saveCloudUserProfile,
+  saveLocalUserProfile,
   subscribeAuthState,
   subscribeToCloudGroup,
   subscribeToUserGroups,
@@ -40,6 +46,7 @@ import { GroupDetail } from './components/GroupDetail';
 import { BillEditor } from './components/BillEditor';
 import { DriveSettingsModal } from './components/DriveSettingsModal';
 import { ShareGroupModal } from './components/ShareGroupModal';
+import { ProfileModal } from './components/ProfileModal';
 
 interface PendingJoin {
   groupId: string;
@@ -69,8 +76,10 @@ export default function App() {
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [activeBillId, setActiveBillId] = useState<string | null>(null);
 
-  // Firebase Auth & real-time cloud sync state
+  // Firebase Auth, User Profile & real-time cloud sync state
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [userProfile, setUserProfile] = useState<UserProfile>(() => getLocalUserProfile());
+  const [showProfile, setShowProfile] = useState(false);
   const [showCloudSettings, setShowCloudSettings] = useState(false);
   const [showShareGroup, setShowShareGroup] = useState(false);
   const [syncing, setSyncing] = useState(false);
@@ -96,6 +105,38 @@ export default function App() {
     return subscribeAuthState(setAuthUser);
   }, []);
 
+  // Load/merge user's cloud profile when signed in (displayName + global paymentApps)
+  useEffect(() => {
+    if (!authUser) return;
+    let cancelled = false;
+    void (async () => {
+      const remote = await loadCloudUserProfile(authUser.uid);
+      if (cancelled) return;
+      const local = getLocalUserProfile();
+      if (remote && remote.updatedAt >= local.updatedAt) {
+        const merged: UserProfile = {
+          displayName: remote.displayName || authUser.name.split(' ')[0] || 'Me',
+          paymentApps: remote.paymentApps,
+          updatedAt: remote.updatedAt || Date.now(),
+        };
+        saveLocalUserProfile(merged);
+        setUserProfile(merged);
+      } else {
+        const merged: UserProfile = {
+          displayName: local.displayName || authUser.name.split(' ')[0] || 'Me',
+          paymentApps: local.paymentApps,
+          updatedAt: local.updatedAt || Date.now(),
+        };
+        saveLocalUserProfile(merged);
+        setUserProfile(merged);
+        void saveCloudUserProfile(authUser.uid, merged);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [authUser?.uid]);
+
   // Stream all cloud-synced groups the signed-in user belongs to on the Home Screen
   useEffect(() => {
     if (!authUser) return;
@@ -105,12 +146,14 @@ export default function App() {
         void saveGroup(g);
       }
       setGroups((prev) => {
-        // Keep local-only groups; remove any previously synced group that was deleted in Firestore
+        // Deduplicate by ID: never keep a local copy whose ID is already in remoteGroups!
         const keptLocal: Group[] = [];
         for (const g of prev) {
+          if (remoteIds.has(g.id)) continue;
           if (!g.cloudSynced) {
             keptLocal.push(g);
-          } else if (!remoteIds.has(g.id)) {
+          } else {
+            // Previously cloud-synced group was deleted in Firestore -> prune locally
             void deleteGroupCascade(g.id);
           }
         }
@@ -186,14 +229,59 @@ export default function App() {
     [allBills, activeBillId]
   );
 
+  const computeSummaryStats = (group: Group, billsForGroup: Bill[]) => {
+    const total = billsForGroup.reduce((sum, b) => {
+      const s = computeBillSummary(b.highlights, group.people, b.manualTotal, b.manualTip);
+      return sum + s.effectiveTotal;
+    }, 0);
+    return {
+      summaryBillCount: billsForGroup.length,
+      summaryTotalSpend: Math.round(total * 100) / 100,
+    };
+  };
+
+  const handleSaveProfile = async (nextProfile: UserProfile) => {
+    saveLocalUserProfile(nextProfile);
+    setUserProfile(nextProfile);
+    if (authUser) {
+      void saveCloudUserProfile(authUser.uid, nextProfile);
+      // Propagate updated payment apps to any group where this user has claimed a person
+      const updatedGroups: Group[] = [];
+      for (const g of groups) {
+        const hasMe = g.people.some((p) => p.uid === authUser.uid);
+        if (!hasMe) continue;
+        const nextGroup: Group = {
+          ...g,
+          people: g.people.map((p) =>
+            p.uid === authUser.uid
+              ? { ...p, paymentApps: [...nextProfile.paymentApps] }
+              : p
+          ),
+          updatedAt: Date.now(),
+        };
+        updatedGroups.push(nextGroup);
+        await saveGroup(nextGroup);
+        if (nextGroup.cloudSynced) {
+          void syncGroupMetaToCloud(nextGroup).catch(() => {});
+        }
+      }
+      if (updatedGroups.length > 0) {
+        const byId = new Map(updatedGroups.map((g) => [g.id, g]));
+        setGroups((prev) => prev.map((g) => byId.get(g.id) ?? g));
+      }
+    }
+  };
+
   const handleCreateGroup = async (name: string, memberNames: string[]) => {
     const now = Date.now();
+    const myName = userProfile.displayName || authUser?.name?.split(' ')[0] || 'Me';
     const initialPeople: Person[] = [
       {
         ...DEFAULT_PEOPLE[0],
-        name: authUser?.name?.split(' ')[0] || 'You',
+        name: myName,
+        uid: authUser?.uid,
         email: authUser?.email,
-        paymentApps: [],
+        paymentApps: [...userProfile.paymentApps],
       },
       ...memberNames.map((memberName, idx) => ({
         id: `p_${now}_${idx + 1}`,
@@ -208,6 +296,8 @@ export default function App() {
       createdAt: now,
       updatedAt: now,
       people: initialPeople,
+      summaryBillCount: 0,
+      summaryTotalSpend: 0,
     };
     await saveGroup(newGroup);
     setGroups((prev) => [newGroup, ...prev]);
@@ -276,18 +366,22 @@ export default function App() {
       month: 'short',
       day: 'numeric',
     });
+    const myName = userProfile.displayName || authUser?.name?.split(' ')[0] || 'Me';
     const singleGroup: Group = {
       id: `qs_${now}_${Math.random().toString(36).slice(2, 6)}`,
       name: `Quick Split (${dateLabel})`,
       createdAt: now,
       updatedAt: now,
       isSingleBill: true,
+      summaryBillCount: 1,
+      summaryTotalSpend: 0,
       people: [
         {
           ...DEFAULT_PEOPLE[0],
-          name: authUser?.name?.split(' ')[0] || 'You',
+          name: myName,
+          uid: authUser?.uid,
           email: authUser?.email,
-          paymentApps: [],
+          paymentApps: [...userProfile.paymentApps],
         },
       ],
     };
@@ -339,7 +433,13 @@ export default function App() {
         void syncBillToCloud(pending.group, pending.bill)
           .then(async (synced) => {
             await saveBill(synced);
-            setAllBills((prev) => prev.map((b) => (b.id === synced.id ? synced : b)));
+            setAllBills((prev) => {
+              const nextAll = prev.map((b) => (b.id === synced.id ? synced : b));
+              const groupBills = nextAll.filter((b) => b.groupId === pending.group.id);
+              const stats = computeSummaryStats(pending.group, groupBills);
+              void syncGroupMetaToCloud({ ...pending.group, ...stats }).catch(() => {});
+              return nextAll;
+            });
           })
           .catch(() => {});
       }, 2000);
@@ -349,10 +449,14 @@ export default function App() {
   const handleDeleteBill = async (billId: string) => {
     const target = allBills.find((b) => b.id === billId);
     await deleteBill(billId);
-    setAllBills((prev) => prev.filter((b) => b.id !== billId));
+    const nextAll = allBills.filter((b) => b.id !== billId);
+    setAllBills(nextAll);
     if (activeBillId === billId) setActiveBillId(null);
     if (activeGroup?.cloudSynced && target && authUser) {
       void deleteBillFromCloud(activeGroup.id, billId).catch(() => {});
+      const remaining = nextAll.filter((b) => b.groupId === activeGroup.id);
+      const stats = computeSummaryStats(activeGroup, remaining);
+      void handleUpdateGroup({ ...activeGroup, ...stats, updatedAt: Date.now() });
     }
   };
 
@@ -391,12 +495,20 @@ export default function App() {
     if (!activeGroup) return;
     setSyncing(true);
     try {
-      const res = await publishGroupToCloud(activeGroup, activeGroupBills, groupPayments);
+      const stats = computeSummaryStats(activeGroup, activeGroupBills);
+      const res = await publishGroupToCloud(
+        { ...activeGroup, ...stats },
+        activeGroupBills,
+        groupPayments
+      );
       await saveGroup(res.group);
       for (const b of res.bills) await saveBill(b);
       for (const p of res.payments) await savePayment(p);
 
-      setGroups((prev) => prev.map((g) => (g.id === res.group.id ? res.group : g)));
+      setGroups((prev) => {
+        const without = prev.filter((g) => g.id !== res.group.id);
+        return [res.group, ...without].sort((a, b) => b.updatedAt - a.updatedAt);
+      });
       setAllBills((prev) => [
         ...prev.filter((b) => b.groupId !== res.group.id),
         ...res.bills,
@@ -493,6 +605,7 @@ export default function App() {
           bills={activeGroupBills}
           payments={groupPayments}
           authUser={authUser}
+          userProfile={userProfile}
           onOpenShare={() => setShowShareGroup(true)}
           onBack={() => setActiveGroupId(null)}
           onUpdateGroup={(g) => void handleUpdateGroup(g)}
@@ -507,6 +620,8 @@ export default function App() {
           groups={groups}
           allBills={allBills}
           authUser={authUser}
+          userProfile={userProfile}
+          onOpenProfile={() => setShowProfile(true)}
           onOpenCloudSettings={() => setShowCloudSettings(true)}
           onSelectGroup={handleSelectGroupOrQuickSplit}
           onCreateGroup={(name, memberNames) => void handleCreateGroup(name, memberNames)}
@@ -514,6 +629,15 @@ export default function App() {
           onQuickReceipt={() => void handleQuickReceipt()}
         />
       )}
+
+      {/* Global User Profile Modal (display name & payment apps) */}
+      <ProfileModal
+        open={showProfile}
+        profile={userProfile}
+        authUser={authUser}
+        onSave={(p) => void handleSaveProfile(p)}
+        onClose={() => setShowProfile(false)}
+      />
 
       {/* Firebase Cloud Settings Modal */}
       <DriveSettingsModal

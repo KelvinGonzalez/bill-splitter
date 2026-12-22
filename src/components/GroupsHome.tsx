@@ -1,12 +1,14 @@
 import React, { useState } from 'react';
-import { Plus, Receipt, Users, ChevronRight, Trash2, Sparkles, X, Cloud, LogOut } from 'lucide-react';
-import { AuthUser, Bill, Group } from '../types';
+import { Plus, Receipt, Users, ChevronRight, Trash2, Sparkles, X, Cloud, LogOut, User } from 'lucide-react';
+import { AuthUser, Bill, Group, UserProfile } from '../types';
 import { computeBillSummary, formatCurrency } from '../utils/math';
 
 interface GroupsHomeProps {
   groups: Group[];
   allBills: Bill[];
   authUser: AuthUser | null;
+  userProfile: UserProfile;
+  onOpenProfile: () => void;
   onOpenCloudSettings: () => void;
   onSelectGroup: (groupId: string) => void;
   onCreateGroup: (name: string, memberNames: string[]) => void;
@@ -18,6 +20,8 @@ export const GroupsHome: React.FC<GroupsHomeProps> = ({
   groups,
   allBills,
   authUser,
+  userProfile,
+  onOpenProfile,
   onOpenCloudSettings,
   onSelectGroup,
   onCreateGroup,
@@ -47,12 +51,22 @@ export const GroupsHome: React.FC<GroupsHomeProps> = ({
 
   const getGroupStats = (group: Group) => {
     const bills = allBills.filter((b) => b.groupId === group.id);
-    const total = bills.reduce((sum, b) => {
-      const s = computeBillSummary(b.highlights, group.people, b.manualTotal, b.manualTip);
-      return sum + s.effectiveTotal;
-    }, 0);
-    return { count: bills.length, total, firstBill: bills[0] };
+    if (bills.length > 0) {
+      const total = bills.reduce((sum, b) => {
+        const s = computeBillSummary(b.highlights, group.people, b.manualTotal, b.manualTip);
+        return sum + s.effectiveTotal;
+      }, 0);
+      return { count: bills.length, total, firstBill: bills[0] };
+    }
+    return {
+      count: group.summaryBillCount ?? 0,
+      total: group.summaryTotalSpend ?? 0,
+      firstBill: undefined,
+    };
   };
+
+  const myDisplayName =
+    userProfile.displayName || authUser?.name?.split(' ')[0] || 'Me';
 
   return (
     <div className="flex h-full w-full flex-col bg-slate-950 text-slate-100">
@@ -68,7 +82,16 @@ export const GroupsHome: React.FC<GroupsHomeProps> = ({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5">
+          <button
+            onClick={onOpenProfile}
+            className="flex items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-2.5 py-2 text-xs font-semibold text-slate-200 transition hover:text-white active:scale-95"
+            title="Edit your display name & global payment apps"
+          >
+            <User className="h-3.5 w-3.5 text-amber-400" />
+            <span className="max-w-[72px] truncate hidden sm:inline">{myDisplayName}</span>
+          </button>
+
           <button
             onClick={onOpenCloudSettings}
             className={`flex items-center gap-1.5 rounded-xl border px-2.5 py-2 text-xs font-semibold transition active:scale-95 ${
@@ -348,8 +371,7 @@ export const GroupsHome: React.FC<GroupsHomeProps> = ({
                 className="w-full rounded-xl border border-slate-700 bg-slate-950 px-3.5 py-2.5 text-sm text-white outline-none focus:border-amber-400"
               />
               <p className="mt-1 text-[11px] text-slate-500">
-                &ldquo;You&rdquo; are added automatically. You can always add or rename people
-                later.
+                &ldquo;{myDisplayName}&rdquo; is added automatically with your profile payment apps.
               </p>
             </div>
 

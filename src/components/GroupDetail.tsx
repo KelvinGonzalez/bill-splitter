@@ -15,6 +15,7 @@ import {
   Undo2,
   Share2,
   Cloud,
+  UserCheck,
 } from 'lucide-react';
 import {
   AuthUser,
@@ -25,6 +26,7 @@ import {
   PERSON_PALETTE,
   Person,
   SettlementPayment,
+  UserProfile,
 } from '../types';
 import { computeBillSummary, formatCurrency } from '../utils/math';
 import { computeGroupSettlement, SuggestedTransfer } from '../utils/settlement';
@@ -45,6 +47,7 @@ interface GroupDetailProps {
   bills: Bill[];
   payments: SettlementPayment[];
   authUser: AuthUser | null;
+  userProfile: UserProfile;
   onOpenShare: () => void;
   onBack: () => void;
   onUpdateGroup: (group: Group) => void;
@@ -60,6 +63,7 @@ export const GroupDetail: React.FC<GroupDetailProps> = ({
   bills,
   payments,
   authUser,
+  userProfile,
   onOpenShare,
   onBack,
   onUpdateGroup,
@@ -77,6 +81,62 @@ export const GroupDetail: React.FC<GroupDetailProps> = ({
     () => computeGroupSettlement(group.people, bills, payments),
     [group.people, bills, payments]
   );
+
+  const myClaimedPerson = useMemo(
+    () => (authUser ? group.people.find((p) => p.uid === authUser.uid) ?? null : null),
+    [group.people, authUser]
+  );
+
+  const unclaimedPeople = useMemo(
+    () => group.people.filter((p) => !p.uid),
+    [group.people]
+  );
+
+  const isMe = (person: Person) => Boolean(authUser && person.uid === authUser.uid);
+
+  const handleClaimPerson = (personId: string) => {
+    if (!authUser) return;
+    const myApps = userProfile.paymentApps;
+    onUpdateGroup({
+      ...group,
+      people: group.people.map((p) => {
+        if (p.id === personId) {
+          return {
+            ...p,
+            uid: authUser.uid,
+            email: authUser.email,
+            paymentApps: myApps.length > 0 ? [...myApps] : p.paymentApps,
+          };
+        }
+        // Unclaim any previous person linked to this uid
+        if (p.uid === authUser.uid) {
+          const { uid: _u, ...rest } = p;
+          return rest;
+        }
+        return p;
+      }),
+      updatedAt: Date.now(),
+    });
+  };
+
+  const handleAddMyself = () => {
+    if (!authUser) return;
+    const color = PERSON_PALETTE[group.people.length % PERSON_PALETTE.length];
+    const myName = userProfile.displayName || authUser.name.split(' ')[0] || 'Me';
+    const nextPerson: Person = {
+      id: `p_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      name: myName,
+      color,
+      uid: authUser.uid,
+      email: authUser.email,
+      paymentApps: [...userProfile.paymentApps],
+    };
+    onUpdateGroup({
+      ...group,
+      people: [...group.people, nextPerson],
+      updatedAt: Date.now(),
+    });
+  };
 
   const handleAddPerson = (e: React.FormEvent) => {
     e.preventDefault();
@@ -275,6 +335,40 @@ export const GroupDetail: React.FC<GroupDetailProps> = ({
           );
         })}
       </nav>
+
+      {/* Claim Identity Banner — lets a joined member link themselves so "(You)" & global payment apps sync */}
+      {authUser && group.cloudSynced && !myClaimedPerson && (
+        <div className="shrink-0 border-b border-amber-400/20 bg-amber-400/10 px-4 py-2.5">
+          <div className="mx-auto flex max-w-2xl flex-col gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-200">
+              <UserCheck className="h-4 w-4 shrink-0 text-amber-400" />
+              <span>Who are you in this group? (Syncs your payment apps)</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {unclaimedPeople.map((p) => (
+                <button
+                  key={p.id}
+                  onClick={() => handleClaimPerson(p.id)}
+                  className="flex items-center gap-1.5 rounded-full border border-amber-400/40 bg-slate-900 px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-800 active:scale-95"
+                >
+                  <span
+                    className="h-2.5 w-2.5 rounded-full"
+                    style={{ backgroundColor: p.color }}
+                  />
+                  {p.name}
+                </button>
+              ))}
+              <button
+                onClick={handleAddMyself}
+                className="flex items-center gap-1 rounded-full border border-dashed border-amber-400/50 bg-slate-950/60 px-2.5 py-1 text-xs font-semibold text-amber-300 hover:bg-slate-900 active:scale-95"
+              >
+                <Plus className="h-3 w-3" /> Add myself as{' '}
+                {userProfile.displayName || authUser.name.split(' ')[0]}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Tab Content */}
       <main className="flex-1 overflow-y-auto p-4">
@@ -517,6 +611,11 @@ export const GroupDetail: React.FC<GroupDetailProps> = ({
                           <span className="truncate text-sm font-semibold text-white">
                             {b.person.name}
                           </span>
+                          {isMe(b.person) && (
+                            <span className="rounded-full bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
+                              You
+                            </span>
+                          )}
                         </div>
                         <p className="mt-0.5 font-mono text-[11px] text-slate-400">
                           Paid {formatCurrency(b.totalPaid)} • Share {formatCurrency(b.totalOwed)}
@@ -616,7 +715,7 @@ export const GroupDetail: React.FC<GroupDetailProps> = ({
                     className="rounded-2xl border border-slate-800 bg-slate-900/80 p-3.5 space-y-2.5"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2.5 flex-1">
+                      <div className="flex items-center gap-2.5 flex-1 min-w-0">
                         <span
                           className="h-4 w-4 shrink-0 rounded-full"
                           style={{ backgroundColor: person.color }}
@@ -625,18 +724,33 @@ export const GroupDetail: React.FC<GroupDetailProps> = ({
                           type="text"
                           value={person.name}
                           onChange={(e) => handleRenamePerson(person.id, e.target.value)}
-                          className="w-full bg-transparent text-sm font-semibold text-white outline-none focus:underline"
+                          className="min-w-0 flex-1 bg-transparent text-sm font-semibold text-white outline-none focus:underline"
                         />
+                        {isMe(person) && (
+                          <span className="shrink-0 rounded-full bg-amber-400/20 px-2 py-0.5 text-[10px] font-bold text-amber-300">
+                            You
+                          </span>
+                        )}
                       </div>
-                      {group.people.length > 1 && (
-                        <button
-                          onClick={() => handleRemovePerson(person.id)}
-                          className="rounded-lg p-1.5 text-slate-600 hover:bg-rose-500/10 hover:text-rose-400"
-                          title="Remove person"
-                        >
-                          <Trash2 className="h-4 w-4" />
-                        </button>
-                      )}
+                      <div className="flex items-center gap-1 shrink-0">
+                        {authUser && !person.uid && !myClaimedPerson && (
+                          <button
+                            onClick={() => handleClaimPerson(person.id)}
+                            className="rounded-lg bg-amber-400/15 px-2 py-1 text-[11px] font-semibold text-amber-300 hover:bg-amber-400/25"
+                          >
+                            That&apos;s me
+                          </button>
+                        )}
+                        {group.people.length > 1 && (
+                          <button
+                            onClick={() => handleRemovePerson(person.id)}
+                            className="rounded-lg p-1.5 text-slate-600 hover:bg-rose-500/10 hover:text-rose-400"
+                            title="Remove person"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     <div className="flex flex-wrap gap-1.5">

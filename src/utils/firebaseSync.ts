@@ -25,10 +25,11 @@ import {
   updateDoc,
   where,
 } from 'firebase/firestore';
-import { AuthUser, Bill, Group, SettlementPayment } from '../types';
+import { AuthUser, Bill, Group, SettlementPayment, UserProfile } from '../types';
 import { getReceiptImage, saveReceiptImage } from './db';
 
 const CONFIG_STORAGE_KEY = 'billsplitter_firebase_config';
+const PROFILE_STORAGE_KEY = 'billsplitter_user_profile';
 
 export interface FirebaseWebConfig {
   apiKey: string;
@@ -218,6 +219,54 @@ async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
 /** Remove undefined values recursively so Firestore setDoc never rejects */
 function stripUndefined<T>(obj: T): T {
   return JSON.parse(JSON.stringify(obj)) as T;
+}
+
+export function getLocalUserProfile(): UserProfile {
+  try {
+    const raw = localStorage.getItem(PROFILE_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<UserProfile>;
+      return {
+        displayName: (parsed.displayName || '').trim(),
+        paymentApps: Array.isArray(parsed.paymentApps) ? parsed.paymentApps : [],
+        updatedAt: parsed.updatedAt || 0,
+      };
+    }
+  } catch {
+    // ignore
+  }
+  return { displayName: '', paymentApps: [], updatedAt: 0 };
+}
+
+export function saveLocalUserProfile(profile: UserProfile): void {
+  localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile));
+}
+
+export async function loadCloudUserProfile(uid: string): Promise<UserProfile | null> {
+  if (!isFirebaseConfigured() || !uid) return null;
+  try {
+    const { db } = ensureFirebase();
+    const snap = await getDoc(doc(db, 'users', uid));
+    if (!snap.exists()) return null;
+    const data = snap.data() as Partial<UserProfile>;
+    return {
+      displayName: (data.displayName || '').trim(),
+      paymentApps: Array.isArray(data.paymentApps) ? data.paymentApps : [],
+      updatedAt: data.updatedAt || 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveCloudUserProfile(uid: string, profile: UserProfile): Promise<void> {
+  if (!isFirebaseConfigured() || !uid) return;
+  try {
+    const { db } = ensureFirebase();
+    await setDoc(doc(db, 'users', uid), stripUndefined(profile), { merge: true });
+  } catch {
+    // Non-fatal if Firestore rules haven't added users/{uid} yet; localStorage still persists
+  }
 }
 
 export async function syncGroupMetaToCloud(group: Group): Promise<Group> {
