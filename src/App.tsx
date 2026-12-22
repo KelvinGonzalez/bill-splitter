@@ -1,0 +1,591 @@
+import { useEffect, useState, useMemo, useRef } from 'react';
+import { Cloud, Loader2, X } from 'lucide-react';
+import {
+  AuthUser,
+  Bill,
+  DEFAULT_PEOPLE,
+  Group,
+  PERSON_PALETTE,
+  Person,
+  SettlementPayment,
+} from './types';
+import {
+  deleteBill,
+  deleteGroupCascade,
+  deletePayment,
+  getAllBills,
+  getAllGroups,
+  getPaymentsForGroup,
+  replaceBillsForGroup,
+  replacePaymentsForGroup,
+  saveBill,
+  saveGroup,
+  savePayment,
+} from './utils/db';
+import {
+  deleteBillFromCloud,
+  deleteGroupFromCloud,
+  deletePaymentFromCloud,
+  joinGroupFromCloud,
+  publishGroupToCloud,
+  subscribeAuthState,
+  subscribeToCloudGroup,
+  subscribeToUserGroups,
+  syncBillToCloud,
+  syncGroupMetaToCloud,
+  syncPaymentToCloud,
+} from './utils/firebaseSync';
+import { GroupsHome } from './components/GroupsHome';
+import { GroupDetail } from './components/GroupDetail';
+import { BillEditor } from './components/BillEditor';
+import { DriveSettingsModal } from './components/DriveSettingsModal';
+import { ShareGroupModal } from './components/ShareGroupModal';
+
+interface PendingJoin {
+  groupId: string;
+  name: string;
+}
+
+function parseJoinHash(): PendingJoin | null {
+  const hash = window.location.hash || '';
+  if (!hash.startsWith('#/join')) return null;
+  const qIndex = hash.indexOf('?');
+  if (qIndex === -1) return null;
+  const params = new URLSearchParams(hash.slice(qIndex + 1));
+  const groupId = params.get('groupId')?.trim();
+  if (!groupId) return null;
+  return {
+    groupId,
+    name: params.get('name')?.trim() || 'Shared Group',
+  };
+}
+
+export default function App() {
+  const [loaded, setLoaded] = useState(false);
+  const [groups, setGroups] = useState<Group[]>([]);
+  const [allBills, setAllBills] = useState<Bill[]>([]);
+  const [groupPayments, setGroupPayments] = useState<SettlementPayment[]>([]);
+
+  const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
+  const [activeBillId, setActiveBillId] = useState<string | null>(null);
+
+  // Firebase Auth & real-time cloud sync state
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [showCloudSettings, setShowCloudSettings] = useState(false);
+  const [showShareGroup, setShowShareGroup] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [pendingJoin, setPendingJoin] = useState<PendingJoin | null>(() => parseJoinHash());
+  const [joinError, setJoinError] = useState<string | null>(null);
+
+  const billSyncTimerRef = useRef<number | null>(null);
+  const groupSyncTimerRef = useRef<number | null>(null);
+  const pendingBillSyncRef = useRef<{ group: Group; bill: Bill } | null>(null);
+
+  // Hydrate groups & bills from IndexedDB on startup
+  useEffect(() => {
+    void (async () => {
+      const [g, b] = await Promise.all([getAllGroups(), getAllBills()]);
+      setGroups(g);
+      setAllBills(b);
+      setLoaded(true);
+    })();
+  }, []);
+
+  // Subscribe to Firebase Auth state
+  useEffect(() => {
+    return subscribeAuthState(setAuthUser);
+  }, []);
+
+  // Stream all cloud-synced groups the signed-in user belongs to on the Home Screen
+  useEffect(() => {
+    if (!authUser) return;
+    return subscribeToUserGroups(authUser.uid, (remoteGroups) => {
+      const remoteIds = new Set(remoteGroups.map((g) => g.id));
+      for (const g of remoteGroups) {
+        void saveGroup(g);
+      }
+      setGroups((prev) => {
+        // Keep local-only groups; remove any previously synced group that was deleted in Firestore
+        const keptLocal: Group[] = [];
+        for (const g of prev) {
+          if (!g.cloudSynced) {
+            keptLocal.push(g);
+          } else if (!remoteIds.has(g.id)) {
+            void deleteGroupCascade(g.id);
+          }
+        }
+        return [...keptLocal, ...remoteGroups].sort((a, b) => b.updatedAt - a.updatedAt);
+      });
+    });
+  }, [authUser?.uid]);
+
+  // Listen for #/join?groupId=... invite links
+  useEffect(() => {
+    const onHash = () => {
+      const parsed = parseJoinHash();
+      if (parsed) {
+        setPendingJoin(parsed);
+        setJoinError(null);
+      }
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
+  }, []);
+
+  // Load recorded payments when entering a group
+  useEffect(() => {
+    if (!activeGroupId) {
+      setGroupPayments([]);
+      return;
+    }
+    void getPaymentsForGroup(activeGroupId).then(setGroupPayments);
+  }, [activeGroupId]);
+
+  const activeGroup = useMemo(
+    () => groups.find((g) => g.id === activeGroupId) ?? null,
+    [groups, activeGroupId]
+  );
+
+  // Real-time Firestore listener whenever viewing a cloud-synced group!
+  useEffect(() => {
+    if (!activeGroup?.cloudSynced || !authUser) return;
+
+    return subscribeToCloudGroup(activeGroup.id, {
+      onGroup: (remoteGroup) => {
+        void saveGroup(remoteGroup);
+        setGroups((prev) =>
+          prev
+            .map((g) => (g.id === remoteGroup.id ? remoteGroup : g))
+            .sort((a, b) => b.updatedAt - a.updatedAt)
+        );
+      },
+      onBills: (remoteBills) => {
+        void replaceBillsForGroup(activeGroup.id, remoteBills);
+        setAllBills((prev) => [
+          ...prev.filter((b) => b.groupId !== activeGroup.id),
+          ...remoteBills,
+        ]);
+      },
+      onPayments: (remotePayments) => {
+        void replacePaymentsForGroup(activeGroup.id, remotePayments);
+        setGroupPayments(remotePayments.sort((a, b) => b.createdAt - a.createdAt));
+      },
+    });
+  }, [activeGroup?.id, activeGroup?.cloudSynced, authUser?.uid]);
+
+  const activeGroupBills = useMemo(
+    () =>
+      allBills
+        .filter((b) => b.groupId === activeGroupId)
+        .sort((a, b) => b.createdAt - a.createdAt),
+    [allBills, activeGroupId]
+  );
+
+  const activeBill = useMemo(
+    () => allBills.find((b) => b.id === activeBillId) ?? null,
+    [allBills, activeBillId]
+  );
+
+  const handleCreateGroup = async (name: string, memberNames: string[]) => {
+    const now = Date.now();
+    const initialPeople: Person[] = [
+      {
+        ...DEFAULT_PEOPLE[0],
+        name: authUser?.name?.split(' ')[0] || 'You',
+        email: authUser?.email,
+        paymentApps: [],
+      },
+      ...memberNames.map((memberName, idx) => ({
+        id: `p_${now}_${idx + 1}`,
+        name: memberName,
+        color: PERSON_PALETTE[(idx + 1) % PERSON_PALETTE.length],
+        paymentApps: [],
+      })),
+    ];
+    const newGroup: Group = {
+      id: `grp_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      createdAt: now,
+      updatedAt: now,
+      people: initialPeople,
+    };
+    await saveGroup(newGroup);
+    setGroups((prev) => [newGroup, ...prev]);
+    setActiveGroupId(newGroup.id);
+  };
+
+  const handleUpdateGroup = async (updated: Group) => {
+    await saveGroup(updated);
+    setGroups((prev) =>
+      prev
+        .map((g) => (g.id === updated.id ? updated : g))
+        .sort((a, b) => b.updatedAt - a.updatedAt)
+    );
+    if (updated.cloudSynced && authUser) {
+      if (groupSyncTimerRef.current) window.clearTimeout(groupSyncTimerRef.current);
+      groupSyncTimerRef.current = window.setTimeout(() => {
+        void syncGroupMetaToCloud(updated).catch(() => {});
+      }, 1200);
+    }
+  };
+
+  const handleDeleteGroup = async (groupId: string) => {
+    const target = groups.find((g) => g.id === groupId);
+    await deleteGroupCascade(groupId);
+    setGroups((prev) => prev.filter((g) => g.id !== groupId));
+    setAllBills((prev) => prev.filter((b) => b.groupId !== groupId));
+    if (activeGroupId === groupId) {
+      setActiveGroupId(null);
+      setActiveBillId(null);
+    }
+    // Only the host deletes from Firestore; non-hosts only leave locally
+    if (target?.cloudSynced && authUser && target.hostUid === authUser.uid) {
+      void deleteGroupFromCloud(groupId).catch(() => {});
+    }
+  };
+
+  const handleAddBillToGroup = async (group: Group) => {
+    const now = Date.now();
+    const groupBillCount = allBills.filter((b) => b.groupId === group.id).length;
+    const newBill: Bill = {
+      id: `bill_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      groupId: group.id,
+      title: `Bill #${groupBillCount + 1}`,
+      createdAt: now,
+      updatedAt: now,
+      paidByPersonId: group.people[0]?.id ?? 'p1',
+      highlights: [],
+      manualTotal: null,
+      manualTip: null,
+      createdByUid: authUser?.uid,
+      createdByEmail: authUser?.email,
+      createdByName: authUser?.name,
+    };
+    await saveBill(newBill);
+    setAllBills((prev) => [newBill, ...prev]);
+    setActiveGroupId(group.id);
+    setActiveBillId(newBill.id);
+    if (group.cloudSynced && authUser) {
+      void syncBillToCloud(group, newBill).catch(() => {});
+    }
+  };
+
+  const handleQuickReceipt = async () => {
+    const now = Date.now();
+    const dateLabel = new Date(now).toLocaleDateString(undefined, {
+      month: 'short',
+      day: 'numeric',
+    });
+    const singleGroup: Group = {
+      id: `qs_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      name: `Quick Split (${dateLabel})`,
+      createdAt: now,
+      updatedAt: now,
+      isSingleBill: true,
+      people: [
+        {
+          ...DEFAULT_PEOPLE[0],
+          name: authUser?.name?.split(' ')[0] || 'You',
+          email: authUser?.email,
+          paymentApps: [],
+        },
+      ],
+    };
+    const newBill: Bill = {
+      id: `bill_${now}_${Math.random().toString(36).slice(2, 6)}`,
+      groupId: singleGroup.id,
+      title: `Quick Split (${dateLabel})`,
+      createdAt: now,
+      updatedAt: now,
+      paidByPersonId: 'p1',
+      highlights: [],
+      manualTotal: null,
+      manualTip: null,
+      createdByUid: authUser?.uid,
+      createdByEmail: authUser?.email,
+      createdByName: authUser?.name,
+    };
+    await saveGroup(singleGroup);
+    await saveBill(newBill);
+    setGroups((prev) => [singleGroup, ...prev]);
+    setAllBills((prev) => [newBill, ...prev]);
+    setActiveGroupId(singleGroup.id);
+    setActiveBillId(newBill.id);
+  };
+
+  const handleSelectGroupOrQuickSplit = (groupId: string) => {
+    const target = groups.find((g) => g.id === groupId);
+    setActiveGroupId(groupId);
+    if (target?.isSingleBill) {
+      const bill = allBills.find((b) => b.groupId === groupId);
+      setActiveBillId(bill?.id ?? null);
+    } else {
+      setActiveBillId(null);
+    }
+  };
+
+  const handleUpdateBill = async (updated: Bill) => {
+    await saveBill(updated);
+    setAllBills((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+
+    // Debounced (2s) auto-sync to Firestore so rapid highlighting batches into 1 write
+    if (activeGroup?.cloudSynced && authUser) {
+      pendingBillSyncRef.current = { group: activeGroup, bill: updated };
+      if (billSyncTimerRef.current) window.clearTimeout(billSyncTimerRef.current);
+      billSyncTimerRef.current = window.setTimeout(() => {
+        const pending = pendingBillSyncRef.current;
+        pendingBillSyncRef.current = null;
+        if (!pending) return;
+        void syncBillToCloud(pending.group, pending.bill)
+          .then(async (synced) => {
+            await saveBill(synced);
+            setAllBills((prev) => prev.map((b) => (b.id === synced.id ? synced : b)));
+          })
+          .catch(() => {});
+      }, 2000);
+    }
+  };
+
+  const handleDeleteBill = async (billId: string) => {
+    const target = allBills.find((b) => b.id === billId);
+    await deleteBill(billId);
+    setAllBills((prev) => prev.filter((b) => b.id !== billId));
+    if (activeBillId === billId) setActiveBillId(null);
+    if (activeGroup?.cloudSynced && target && authUser) {
+      void deleteBillFromCloud(activeGroup.id, billId).catch(() => {});
+    }
+  };
+
+  const handleUpdateGroupPeople = async (people: Person[]) => {
+    if (!activeGroup) return;
+    await handleUpdateGroup({ ...activeGroup, people, updatedAt: Date.now() });
+  };
+
+  const handleRecordPayment = async (
+    payment: Omit<SettlementPayment, 'id' | 'createdAt'>
+  ) => {
+    const full: SettlementPayment = {
+      ...payment,
+      id: `pay_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`,
+      createdAt: Date.now(),
+      createdByUid: authUser?.uid,
+      createdByEmail: authUser?.email,
+    };
+    await savePayment(full);
+    setGroupPayments((prev) => [full, ...prev]);
+
+    if (activeGroup?.cloudSynced && authUser) {
+      void syncPaymentToCloud(activeGroup.id, full).catch(() => {});
+    }
+  };
+
+  const handleDeletePayment = async (paymentId: string) => {
+    await deletePayment(paymentId);
+    setGroupPayments((prev) => prev.filter((p) => p.id !== paymentId));
+    if (activeGroup?.cloudSynced && authUser) {
+      void deletePaymentFromCloud(activeGroup.id, paymentId).catch(() => {});
+    }
+  };
+
+  const handleEnableGroupSync = async () => {
+    if (!activeGroup) return;
+    setSyncing(true);
+    try {
+      const res = await publishGroupToCloud(activeGroup, activeGroupBills, groupPayments);
+      await saveGroup(res.group);
+      for (const b of res.bills) await saveBill(b);
+      for (const p of res.payments) await savePayment(p);
+
+      setGroups((prev) => prev.map((g) => (g.id === res.group.id ? res.group : g)));
+      setAllBills((prev) => [
+        ...prev.filter((b) => b.groupId !== res.group.id),
+        ...res.bills,
+      ]);
+      setGroupPayments(res.payments);
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleConfirmJoinGroup = async () => {
+    if (!pendingJoin) return;
+    setJoinError(null);
+    setSyncing(true);
+    try {
+      const { group: joined, bills, payments } = await joinGroupFromCloud(pendingJoin.groupId);
+      await saveGroup(joined);
+      await replaceBillsForGroup(joined.id, bills);
+      await replacePaymentsForGroup(joined.id, payments);
+
+      setGroups((prev) => {
+        const exists = prev.some((g) => g.id === joined.id);
+        const next = exists
+          ? prev.map((g) => (g.id === joined.id ? joined : g))
+          : [joined, ...prev];
+        return next.sort((a, b) => b.updatedAt - a.updatedAt);
+      });
+      setAllBills((prev) => [...prev.filter((b) => b.groupId !== joined.id), ...bills]);
+      setGroupPayments(payments);
+
+      setPendingJoin(null);
+      window.history.replaceState(null, '', window.location.pathname);
+      setActiveGroupId(joined.id);
+      if (joined.isSingleBill && bills[0]) {
+        setActiveBillId(bills[0].id);
+      } else {
+        setActiveBillId(null);
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message === 'NO_FIREBASE_CONFIG') {
+        setShowCloudSettings(true);
+        return;
+      }
+      setJoinError(err instanceof Error ? err.message : 'Failed to join group');
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  if (!loaded) {
+    return (
+      <div className="flex h-full w-full items-center justify-center bg-slate-950 text-slate-400 text-sm">
+        Loading BillSplitter...
+      </div>
+    );
+  }
+
+  const isActiveBillReadOnly = Boolean(
+    activeGroup?.cloudSynced &&
+      activeBill?.createdByUid &&
+      (!authUser || activeBill.createdByUid !== authUser.uid)
+  );
+
+  return (
+    <>
+      {activeGroup && activeBill ? (
+        <BillEditor
+          bill={activeBill}
+          people={activeGroup.people}
+          readOnly={isActiveBillReadOnly}
+          isDriveSynced={Boolean(activeGroup.cloudSynced)}
+          syncing={syncing}
+          onOpenShare={() => setShowShareGroup(true)}
+          onBack={() => {
+            // Flush any debounced bill write immediately on exit
+            if (billSyncTimerRef.current && pendingBillSyncRef.current) {
+              window.clearTimeout(billSyncTimerRef.current);
+              billSyncTimerRef.current = null;
+              const pending = pendingBillSyncRef.current;
+              pendingBillSyncRef.current = null;
+              void syncBillToCloud(pending.group, pending.bill).catch(() => {});
+            }
+            setActiveBillId(null);
+            if (activeGroup.isSingleBill) {
+              setActiveGroupId(null);
+            }
+          }}
+          onUpdateBill={(b) => void handleUpdateBill(b)}
+          onUpdatePeople={(p) => void handleUpdateGroupPeople(p)}
+        />
+      ) : activeGroup ? (
+        <GroupDetail
+          group={activeGroup}
+          bills={activeGroupBills}
+          payments={groupPayments}
+          authUser={authUser}
+          onOpenShare={() => setShowShareGroup(true)}
+          onBack={() => setActiveGroupId(null)}
+          onUpdateGroup={(g) => void handleUpdateGroup(g)}
+          onAddBill={() => void handleAddBillToGroup(activeGroup)}
+          onOpenBill={(billId) => setActiveBillId(billId)}
+          onDeleteBill={(billId) => void handleDeleteBill(billId)}
+          onRecordPayment={(p) => void handleRecordPayment(p)}
+          onDeletePayment={(id) => void handleDeletePayment(id)}
+        />
+      ) : (
+        <GroupsHome
+          groups={groups}
+          allBills={allBills}
+          authUser={authUser}
+          onOpenCloudSettings={() => setShowCloudSettings(true)}
+          onSelectGroup={handleSelectGroupOrQuickSplit}
+          onCreateGroup={(name, memberNames) => void handleCreateGroup(name, memberNames)}
+          onDeleteGroup={(id) => void handleDeleteGroup(id)}
+          onQuickReceipt={() => void handleQuickReceipt()}
+        />
+      )}
+
+      {/* Firebase Cloud Settings Modal */}
+      <DriveSettingsModal
+        open={showCloudSettings}
+        user={authUser}
+        onUserChange={setAuthUser}
+        onClose={() => setShowCloudSettings(false)}
+      />
+
+      {/* Share / Live Sync Group Modal */}
+      {activeGroup && (
+        <ShareGroupModal
+          open={showShareGroup}
+          group={activeGroup}
+          user={authUser}
+          syncing={syncing}
+          onClose={() => setShowShareGroup(false)}
+          onEnableSync={handleEnableGroupSync}
+          onOpenCloudSettings={() => {
+            setShowShareGroup(false);
+            setShowCloudSettings(true);
+          }}
+        />
+      )}
+
+      {/* Join Shared Group via #/join?groupId=... Invite Link */}
+      {pendingJoin && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4">
+          <div className="w-full max-w-md rounded-t-2xl border border-slate-800 bg-slate-900 p-5 shadow-2xl sm:rounded-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Cloud className="h-5 w-5 text-sky-400" />
+                <h3 className="text-base font-bold text-white">Join Shared Group</h3>
+              </div>
+              <button
+                onClick={() => {
+                  setPendingJoin(null);
+                  window.history.replaceState(null, '', window.location.pathname);
+                }}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <p className="text-sm text-slate-300">
+              You were invited to join{' '}
+              <strong className="text-amber-300">{pendingJoin.name}</strong>. Sign in with Google
+              to view the highlighted receipts and settle up in real time.
+            </p>
+
+            {joinError && (
+              <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                {joinError}
+              </div>
+            )}
+
+            <button
+              onClick={() => void handleConfirmJoinGroup()}
+              disabled={syncing}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-sky-400 py-3 text-sm font-bold text-slate-950 hover:bg-sky-300 disabled:opacity-50"
+            >
+              {syncing ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Cloud className="h-4 w-4" />
+              )}
+              {syncing ? 'Joining...' : 'Sign in with Google & Join'}
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
