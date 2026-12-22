@@ -89,6 +89,56 @@ export default function App() {
   const billSyncTimerRef = useRef<number | null>(null);
   const groupSyncTimerRef = useRef<number | null>(null);
   const pendingBillSyncRef = useRef<{ group: Group; bill: Bill } | null>(null);
+  const historyDepthRef = useRef(0);
+
+  const flushPendingBillSync = () => {
+    if (billSyncTimerRef.current && pendingBillSyncRef.current) {
+      window.clearTimeout(billSyncTimerRef.current);
+      billSyncTimerRef.current = null;
+      const pending = pendingBillSyncRef.current;
+      pendingBillSyncRef.current = null;
+      void syncBillToCloud(pending.group, pending.bill).catch(() => {});
+    }
+  };
+
+  const navigateTo = (groupId: string | null, billId: string | null) => {
+    setActiveGroupId(groupId);
+    setActiveBillId(billId);
+    historyDepthRef.current += 1;
+    window.history.pushState(
+      { bsNav: true, groupId, billId },
+      '',
+      window.location.pathname + window.location.search
+    );
+  };
+
+  const navigateBack = (fallbackGroupId: string | null = null) => {
+    flushPendingBillSync();
+    if (historyDepthRef.current > 0) {
+      window.history.back();
+    } else {
+      setActiveBillId(null);
+      setActiveGroupId(fallbackGroupId);
+    }
+  };
+
+  // Handle Android / browser Back button so it navigates inside the app instead of closing it
+  useEffect(() => {
+    const onPopState = (e: PopStateEvent) => {
+      flushPendingBillSync();
+      historyDepthRef.current = Math.max(0, historyDepthRef.current - 1);
+      const state = e.state as { bsNav?: boolean; groupId?: string | null; billId?: string | null } | null;
+      if (state?.bsNav) {
+        setActiveGroupId(state.groupId ?? null);
+        setActiveBillId(state.billId ?? null);
+      } else {
+        setActiveBillId(null);
+        setActiveGroupId(null);
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   // Hydrate groups & bills from IndexedDB on startup
   useEffect(() => {
@@ -369,7 +419,7 @@ export default function App() {
     };
     await saveGroup(newGroup);
     setGroups((prev) => [newGroup, ...prev]);
-    setActiveGroupId(newGroup.id);
+    navigateTo(newGroup.id, null);
   };
 
   const handleUpdateGroup = async (updated: Group) => {
@@ -422,8 +472,7 @@ export default function App() {
     };
     await saveBill(newBill);
     setAllBills((prev) => [newBill, ...prev]);
-    setActiveGroupId(group.id);
-    setActiveBillId(newBill.id);
+    navigateTo(group.id, newBill.id);
     if (group.cloudSynced && authUser) {
       void syncBillToCloud(group, newBill).catch(() => {});
     }
@@ -472,18 +521,16 @@ export default function App() {
     await saveBill(newBill);
     setGroups((prev) => [singleGroup, ...prev]);
     setAllBills((prev) => [newBill, ...prev]);
-    setActiveGroupId(singleGroup.id);
-    setActiveBillId(newBill.id);
+    navigateTo(singleGroup.id, newBill.id);
   };
 
   const handleSelectGroupOrQuickSplit = (groupId: string) => {
     const target = groups.find((g) => g.id === groupId);
-    setActiveGroupId(groupId);
     if (target?.isSingleBill) {
       const bill = allBills.find((b) => b.groupId === groupId);
-      setActiveBillId(bill?.id ?? null);
+      navigateTo(groupId, bill?.id ?? null);
     } else {
-      setActiveBillId(null);
+      navigateTo(groupId, null);
     }
   };
 
@@ -612,11 +659,10 @@ export default function App() {
 
       setPendingJoin(null);
       window.history.replaceState(null, '', window.location.pathname);
-      setActiveGroupId(joined.id);
       if (joined.isSingleBill && bills[0]) {
-        setActiveBillId(bills[0].id);
+        navigateTo(joined.id, bills[0].id);
       } else {
-        setActiveBillId(null);
+        navigateTo(joined.id, null);
       }
     } catch (err) {
       if (err instanceof Error && err.message === 'NO_FIREBASE_CONFIG') {
@@ -653,20 +699,7 @@ export default function App() {
           isDriveSynced={Boolean(activeGroup.cloudSynced)}
           syncing={syncing}
           onOpenShare={() => setShowShareGroup(true)}
-          onBack={() => {
-            // Flush any debounced bill write immediately on exit
-            if (billSyncTimerRef.current && pendingBillSyncRef.current) {
-              window.clearTimeout(billSyncTimerRef.current);
-              billSyncTimerRef.current = null;
-              const pending = pendingBillSyncRef.current;
-              pendingBillSyncRef.current = null;
-              void syncBillToCloud(pending.group, pending.bill).catch(() => {});
-            }
-            setActiveBillId(null);
-            if (activeGroup.isSingleBill) {
-              setActiveGroupId(null);
-            }
-          }}
+          onBack={() => navigateBack(activeGroup.isSingleBill ? null : activeGroup.id)}
           onUpdateBill={(b) => void handleUpdateBill(b)}
           onUpdatePeople={(p) => void handleUpdateGroupPeople(p)}
         />
@@ -678,10 +711,10 @@ export default function App() {
           authUser={authUser}
           userProfile={userProfile}
           onOpenShare={() => setShowShareGroup(true)}
-          onBack={() => setActiveGroupId(null)}
+          onBack={() => navigateBack(null)}
           onUpdateGroup={(g) => void handleUpdateGroup(g)}
           onAddBill={() => void handleAddBillToGroup(activeGroup)}
-          onOpenBill={(billId) => setActiveBillId(billId)}
+          onOpenBill={(billId) => navigateTo(activeGroup.id, billId)}
           onDeleteBill={(billId) => void handleDeleteBill(billId)}
           onRecordPayment={(p) => void handleRecordPayment(p)}
           onDeletePayment={(id) => void handleDeletePayment(id)}
