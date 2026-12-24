@@ -45,6 +45,7 @@ import {
 import { generateSampleReceiptDataUrl } from '../utils/sampleReceipt';
 import { getReceiptImage, saveReceiptImage } from '../utils/db';
 import { ensureBillImageCached } from '../utils/firebaseSync';
+import { useBackToClose } from '../utils/useBackToClose';
 import { ReceiptCanvas } from './ReceiptCanvas';
 import { HighlightEditorModal } from './HighlightEditorModal';
 import { SummarySheet } from './SummarySheet';
@@ -150,6 +151,12 @@ export const BillEditor: React.FC<BillEditorProps> = ({
   const [newPersonName, setNewPersonName] = useState('');
   const [loadError, setLoadError] = useState<string | null>(null);
   const prevObjectUrlRef = useRef<string | null>(null);
+
+  // Mobile/browser Back button closes open popups & bottom drawer before leaving the receipt
+  useBackToClose(selectedHighlightId !== null, () => setSelectedHighlightId(null));
+  useBackToClose(expandedMobileSummary, () => setExpandedMobileSummary(false));
+  useBackToClose(showPeopleModal, () => setShowPeopleModal(false));
+  useBackToClose(showCameraModal, () => setShowCameraModal(false));
 
   const canUseLiveCamera =
     typeof window !== 'undefined' &&
@@ -995,13 +1002,33 @@ export const BillEditor: React.FC<BillEditorProps> = ({
 
             {/* Highlighter Palette Toolbar (or Read-Only banner for non-posters) */}
             {readOnly ? (
-              <div className="flex shrink-0 items-center justify-between border-t border-slate-800 bg-slate-900/95 px-4 py-2.5 text-xs text-slate-300">
-                <span className="flex items-center gap-1.5">
-                  <Lock className="h-3.5 w-3.5 text-amber-400" />
-                  Posted by <strong>{bill.createdByName || bill.createdByEmail}</strong> — only the
-                  poster can edit highlights.
-                </span>
-              </div>
+              (() => {
+                const matchedPerson = bill.createdByUid
+                  ? people.find((p) => p.uid === bill.createdByUid)
+                  : undefined;
+                const rawName = matchedPerson?.name || bill.createdByName || '';
+                const posterLabel =
+                  rawName &&
+                  rawName.toLowerCase() !== 'me' &&
+                  rawName.toLowerCase() !== 'you'
+                    ? rawName
+                    : null;
+                return (
+                  <div className="flex shrink-0 items-center justify-between border-t border-slate-800 bg-slate-900/95 px-4 py-2.5 text-xs text-slate-300">
+                    <span className="flex items-center gap-1.5">
+                      <Lock className="h-3.5 w-3.5 text-amber-400" />
+                      {posterLabel ? (
+                        <>
+                          Posted by <strong>{posterLabel}</strong> — only the poster can edit
+                          highlights.
+                        </>
+                      ) : (
+                        <>View only — only the original poster can edit highlights.</>
+                      )}
+                    </span>
+                  </div>
+                );
+              })()
             ) : (
             <div className="shrink-0 border-t border-slate-800 bg-slate-900/95 px-3 py-2.5 backdrop-blur space-y-2">
               {/* Row 1: People highlighters (Itemized) OR Split-Between toggles (Split Total) */}

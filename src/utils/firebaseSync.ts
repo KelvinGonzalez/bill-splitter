@@ -1,12 +1,10 @@
 import { FirebaseApp, getApps, initializeApp } from 'firebase/app';
 import {
   Auth,
-  GoogleAuthProvider,
+  createUserWithEmailAndPassword,
   getAuth,
-  getRedirectResult,
   onAuthStateChanged,
-  signInWithPopup,
-  signInWithRedirect,
+  signInWithEmailAndPassword,
   signOut,
 } from 'firebase/auth';
 import {
@@ -31,6 +29,12 @@ import { getReceiptImage, saveReceiptImage } from './db';
 
 const CONFIG_STORAGE_KEY = 'billsplitter_firebase_config';
 const PROFILE_STORAGE_KEY = 'billsplitter_user_profile';
+const DEVICE_CREDS_STORAGE_KEY = 'billsplitter_device_creds';
+
+interface DeviceCreds {
+  id: string;
+  secret: string;
+}
 
 export interface FirebaseWebConfig {
   apiKey: string;
@@ -129,17 +133,54 @@ function ensureFirebase(): { app: FirebaseApp; auth: Auth; db: Firestore } {
   return { app: appInstance, auth: authInstance, db: dbInstance };
 }
 
+function generateRandomString(len: number): string {
+  const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+  const bytes = new Uint8Array(len);
+  crypto.getRandomValues(bytes);
+  let out = '';
+  for (let i = 0; i < len; i++) {
+    out += chars[bytes[i] % chars.length];
+  }
+  return out;
+}
+
+function getSavedDeviceCreds(): DeviceCreds | null {
+  try {
+    const raw = localStorage.getItem(DEVICE_CREDS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<DeviceCreds>;
+    if (parsed.id && parsed.secret) {
+      return { id: parsed.id, secret: parsed.secret };
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function saveDeviceCreds(creds: DeviceCreds): void {
+  localStorage.setItem(DEVICE_CREDS_STORAGE_KEY, JSON.stringify(creds));
+}
+
+function credsToEmail(id: string): string {
+  return `u_${id}@sync.billsplitter.local`;
+}
+
 function mapUser(u: {
   uid: string;
   email: string | null;
   displayName: string | null;
-  photoURL: string | null;
 }): AuthUser {
+  const localProfile = getLocalUserProfile();
+  const savedName = localProfile.displayName.trim();
+  const safeName =
+    savedName && savedName.toLowerCase() !== 'me' && savedName.toLowerCase() !== 'you'
+      ? savedName
+      : u.displayName || '';
   return {
     uid: u.uid,
     email: u.email || '',
-    name: u.displayName || u.email || 'User',
-    picture: u.photoURL || undefined,
+    name: safeName,
   };
 }
 
@@ -150,8 +191,13 @@ export function subscribeAuthState(callback: (user: AuthUser | null) => void): (
   }
   try {
     const { auth } = ensureFirebase();
-    void getRedirectResult(auth).catch(() => {});
     return onAuthStateChanged(auth, (u) => {
+      // Auto-clear any leftover legacy Google OAuth session from before the switch
+      if (u && !u.email?.endsWith('@sync.billsplitter.local')) {
+        void signOut(auth).catch(() => {});
+        callback(null);
+        return;
+      }
       callback(u ? mapUser(u) : null);
     });
   } catch {
@@ -160,29 +206,106 @@ export function subscribeAuthState(callback: (user: AuthUser | null) => void): (
   }
 }
 
-export async function signInWithGoogleFirebase(): Promise<AuthUser> {
+/**
+ * Lazily ensures this device has a verified Firebase Auth UID without any login popup or email.
+ * Only called when the user actually triggers a cloud action (Share, Join, or Link Device).
+ */
+export async function ensureDeviceSignedIn(): Promise<AuthUser> {
   const { auth } = ensureFirebase();
-  const provider = new GoogleAuthProvider();
-  try {
-    const result = await signInWithPopup(auth, provider);
-    return mapUser(result.user);
-  } catch (err) {
-    const code = (err as { code?: string })?.code || '';
-    if (
-      code === 'auth/popup-blocked' ||
-      code === 'auth/operation-not-supported-in-this-environment'
-    ) {
-      await signInWithRedirect(auth, provider);
-      return new Promise<AuthUser>(() => {});
-    }
-    throw err;
+  const existing = getSavedDeviceCreds();
+  if (auth.currentUser && auth.currentUser.email?.endsWith('@sync.billsplitter.local') && existing) {
+    return mapUser(auth.currentUser);
   }
+  if (auth.currentUser && !auth.currentUser.email?.endsWith('@sync.billsplitter.local')) {
+    await signOut(auth).catch(() => {});
+  }
+
+  if (existing) {
+    try {
+      const res = await signInWithEmailAndPassword(
+        auth,
+        credsToEmail(existing.id),
+        existing.secret
+      );
+      return mapUser(res.user);
+    } catch {
+      // Stored creds invalid or deleted in console -> fall through to create a fresh device identity
+    }
+  }
+
+  const creds: DeviceCreds = {
+    id: generateRandomString(14).toLowerCase(),
+    secret: generateRandomString(28),
+  };
+  const res = await createUserWithEmailAndPassword(
+    auth,
+    credsToEmail(creds.id),
+    creds.secret
+  );
+  saveDeviceCreds(creds);
+  return mapUser(res.user);
+}
+
+/**
+ * Generates a private transfer link (`#/link?k=...`) so the user can sign into
+ * this exact same Firebase UID on another device (e.g., laptop -> phone).
+ */
+export async function buildPrivateDeviceLink(): Promise<string> {
+  await ensureDeviceSignedIn();
+  const creds = getSavedDeviceCreds();
+  if (!creds) {
+    throw new Error('Could not read device sync credentials.');
+  }
+  const encoded = btoa(`${creds.id}:${creds.secret}`)
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/, '');
+  const base = `${window.location.origin}${window.location.pathname}`;
+  return `${base}#/link?k=${encoded}`;
+}
+
+/**
+ * Parses a private device link (or raw token) and signs this browser into that exact Firebase UID.
+ */
+export async function linkDeviceFromInput(rawInput: string): Promise<AuthUser> {
+  let token = rawInput.trim();
+  const kMatch = token.match(/[?&]k=([A-Za-z0-9_-]+)/);
+  if (kMatch) token = kMatch[1];
+
+  if (!token) {
+    throw new Error('Invalid device link.');
+  }
+
+  let decoded = '';
+  try {
+    const padded = token.replace(/-/g, '+').replace(/_/g, '/');
+    decoded = atob(padded);
+  } catch {
+    throw new Error('Could not decode that device link.');
+  }
+
+  const sepIdx = decoded.indexOf(':');
+  if (sepIdx <= 0) {
+    throw new Error('Invalid device link format.');
+  }
+
+  const id = decoded.slice(0, sepIdx);
+  const secret = decoded.slice(sepIdx + 1);
+  if (!id || !secret) {
+    throw new Error('Incomplete device link.');
+  }
+
+  const { auth } = ensureFirebase();
+  const res = await signInWithEmailAndPassword(auth, credsToEmail(id), secret);
+  saveDeviceCreds({ id, secret });
+  return mapUser(res.user);
 }
 
 export async function signOutFirebase(): Promise<void> {
   if (!isFirebaseConfigured()) return;
   const { auth } = ensureFirebase();
   await signOut(auth);
+  localStorage.removeItem(DEVICE_CREDS_STORAGE_KEY);
 }
 
 export function getCurrentAuthUser(): AuthUser | null {
@@ -350,12 +473,20 @@ export async function syncBillToCloud(group: Group, bill: Bill): Promise<Bill> {
     }
   }
 
+  const freshName = getLocalUserProfile().displayName.trim() || user?.name || '';
+  const existingName =
+    bill.createdByName &&
+    bill.createdByName.toLowerCase() !== 'me' &&
+    bill.createdByName.toLowerCase() !== 'you'
+      ? bill.createdByName
+      : '';
+
   const enriched: Bill = {
     ...bill,
     hasRemoteImage,
     createdByUid: bill.createdByUid || user?.uid,
     createdByEmail: bill.createdByEmail || user?.email,
-    createdByName: bill.createdByName || user?.name,
+    createdByName: existingName || freshName || undefined,
   };
 
   await updateDoc(doc(db, 'groups', group.id), {
@@ -418,10 +549,7 @@ export async function publishGroupToCloud(
   bills: Bill[],
   payments: SettlementPayment[]
 ): Promise<HydratedCloudGroup> {
-  let user = getCurrentAuthUser();
-  if (!user) {
-    user = await signInWithGoogleFirebase();
-  }
+  const user = await ensureDeviceSignedIn();
   const { db } = ensureFirebase();
 
   const billsById: Record<string, Bill> = {};
@@ -441,12 +569,19 @@ export async function publishGroupToCloud(
         hasRemoteImage = true;
       }
     }
+    const freshName = getLocalUserProfile().displayName.trim() || user.name || '';
+    const existingName =
+      b.createdByName &&
+      b.createdByName.toLowerCase() !== 'me' &&
+      b.createdByName.toLowerCase() !== 'you'
+        ? b.createdByName
+        : '';
     const enriched: Bill = {
       ...b,
       hasRemoteImage,
       createdByUid: b.createdByUid || user.uid,
       createdByEmail: b.createdByEmail || user.email,
-      createdByName: b.createdByName || user.name,
+      createdByName: existingName || freshName || undefined,
     };
     billsById[enriched.id] = enriched;
     syncedBills.push(enriched);
@@ -464,8 +599,29 @@ export async function publishGroupToCloud(
     syncedPayments.push(enriched);
   }
 
+  const localProfile = getLocalUserProfile();
+  const hostDisplayName = localProfile.displayName.trim() || user.name || '';
+  const hasLinkedHost = group.people.some((p) => p.uid === user.uid);
+  const linkedPeople = group.people.map((p) => {
+    if (!hasLinkedHost && p.id === 'p1' && !p.uid) {
+      const curLower = p.name.trim().toLowerCase();
+      return {
+        ...p,
+        uid: user.uid,
+        name:
+          hostDisplayName && (curLower === 'me' || curLower === 'you')
+            ? hostDisplayName
+            : p.name,
+        paymentApps:
+          localProfile.paymentApps.length > 0 ? [...localProfile.paymentApps] : p.paymentApps,
+      };
+    }
+    return p;
+  });
+
   const syncedGroup: Group = {
     ...group,
+    people: linkedPeople,
     cloudSynced: true,
     hostUid: group.hostUid || user.uid,
     hostEmail: group.hostEmail || user.email,
@@ -511,10 +667,7 @@ export async function ensureBillImageCached(groupId: string, bill: Bill): Promis
  * Joins a shared group with literally 1 Firestore document read (`getDoc`).
  */
 export async function joinGroupFromCloud(groupId: string): Promise<HydratedCloudGroup> {
-  let user = getCurrentAuthUser();
-  if (!user) {
-    user = await signInWithGoogleFirebase();
-  }
+  const user = await ensureDeviceSignedIn();
   const { db } = ensureFirebase();
   const groupRef = doc(db, 'groups', groupId);
   const groupSnap = await getDoc(groupRef);

@@ -112,9 +112,9 @@ export const ShareGroupModal: React.FC<ShareGroupModalProps> = ({
                 <span className="flex items-center gap-1.5 font-semibold text-slate-200">
                   <Link2 className="h-3.5 w-3.5 text-sky-400" /> 1-Tap Invite Link
                 </span>
-                {group.hostEmail && (
+                {group.hostUid && (
                   <span className="text-[10px] text-slate-500">
-                    Host: {group.hostEmail === user?.email ? 'You' : group.hostEmail}
+                    Host: {group.hostUid === user?.uid ? 'You' : 'Group Host'}
                   </span>
                 )}
               </div>
@@ -135,8 +135,8 @@ export const ShareGroupModal: React.FC<ShareGroupModalProps> = ({
                 </button>
               </div>
               <p className="text-[11px] text-slate-500">
-                Drop this link in your group chat — friends just sign in with Google (name/email
-                only) and join instantly.
+                Drop this link in your group chat — friends just tap it to join instantly, no
+                account or login required.
               </p>
             </div>
           </div>

@@ -110,7 +110,6 @@ export interface AuthUser {
   uid: string;
   email: string;
   name: string;
-  picture?: string;
 }
 
 export interface Bill {
@@ -169,5 +168,5 @@ export interface Group {
 }
 
 export const DEFAULT_PEOPLE: Person[] = [
-  { id: 'p1', name: 'Me', color: PERSON_PALETTE[0], paymentApps: [] },
+  { id: 'p1', name: '', color: PERSON_PALETTE[0], paymentApps: [] },
 ];

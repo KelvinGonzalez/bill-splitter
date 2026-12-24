@@ -1,33 +1,49 @@
 import React, { useState } from 'react';
-import { Plus, Users, ChevronRight, Trash2, Sparkles, X, Cloud, LogOut, User } from 'lucide-react';
+import {
+  Plus,
+  Users,
+  ChevronRight,
+  ChevronDown,
+  Trash2,
+  Sparkles,
+  X,
+  Cloud,
+  LogOut,
+  User,
+  Archive,
+  ArchiveRestore,
+} from 'lucide-react';
 import { AuthUser, Bill, Group, UserProfile } from '../types';
 
 interface GroupsHomeProps {
   groups: Group[];
   allBills: Bill[];
+  archivedIds: Set<string>;
   authUser: AuthUser | null;
   userProfile: UserProfile;
   onOpenProfile: () => void;
-  onOpenCloudSettings: () => void;
   onSelectGroup: (groupId: string) => void;
   onCreateGroup: (name: string, memberNames: string[]) => void;
   onDeleteGroup: (groupId: string) => void;
+  onToggleArchiveGroup: (groupId: string) => void;
   onQuickReceipt: () => void;
 }
 
 export const GroupsHome: React.FC<GroupsHomeProps> = ({
   groups,
   allBills,
+  archivedIds,
   authUser,
   userProfile,
   onOpenProfile,
-  onOpenCloudSettings,
   onSelectGroup,
   onCreateGroup,
   onDeleteGroup,
+  onToggleArchiveGroup,
   onQuickReceipt,
 }) => {
   const [showCreate, setShowCreate] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
   const [groupName, setGroupName] = useState('');
   const [membersInput, setMembersInput] = useState('');
 
@@ -45,8 +61,9 @@ export const GroupsHome: React.FC<GroupsHomeProps> = ({
     setShowCreate(false);
   };
 
-  const regularGroups = groups.filter((g) => !g.isSingleBill);
-  const quickSplits = groups.filter((g) => g.isSingleBill);
+  const regularGroups = groups.filter((g) => !g.isSingleBill && !archivedIds.has(g.id));
+  const quickSplits = groups.filter((g) => g.isSingleBill && !archivedIds.has(g.id));
+  const archivedItems = groups.filter((g) => archivedIds.has(g.id));
 
   const getFirstBill = (group: Group) => allBills.find((b) => b.groupId === group.id);
 
@@ -73,23 +90,10 @@ export const GroupsHome: React.FC<GroupsHomeProps> = ({
           <button
             onClick={onOpenProfile}
             className="flex h-10 items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800/80 px-3 text-sm font-semibold text-slate-200 transition hover:text-white active:scale-95"
-            title="Edit your display name & global payment apps"
+            title="Profile, payment apps & link another device"
           >
             <User className="h-4 w-4 text-amber-400" />
-            <span className="max-w-[84px] truncate hidden sm:inline">{myDisplayName}</span>
-          </button>
-
-          <button
-            onClick={onOpenCloudSettings}
-            className={`flex h-10 items-center gap-1.5 rounded-xl border px-3 text-sm font-semibold transition active:scale-95 ${
-              authUser
-                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                : 'border-slate-700 bg-slate-800/80 text-slate-300 hover:text-white'
-            }`}
-            title={authUser ? `Signed in as ${authUser.email}` : 'Sign in for Cloud Sync'}
-          >
-            <Cloud className="h-4 w-4" />
-            <span className="hidden sm:inline">{authUser ? 'Synced' : 'Sign In'}</span>
+            <span className="max-w-[96px] truncate">{myDisplayName}</span>
           </button>
 
           <button
@@ -171,7 +175,17 @@ export const GroupsHome: React.FC<GroupsHomeProps> = ({
                       )}
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleArchiveGroup(group.id);
+                        }}
+                        className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-800 hover:text-amber-300"
+                        title="Archive group (hides locally, stays shared for others)"
+                      >
+                        <Archive className="h-4 w-4" />
+                      </button>
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -238,7 +252,17 @@ export const GroupsHome: React.FC<GroupsHomeProps> = ({
                       <span className="shrink-0 text-[10px] text-slate-500">{dateStr}</span>
                     </div>
 
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onToggleArchiveGroup(qs.id);
+                        }}
+                        className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-800 hover:text-amber-300"
+                        title="Archive quick split (hides locally, stays shared for others)"
+                      >
+                        <Archive className="h-4 w-4" />
+                      </button>
                       <button
                         onClick={(e) => {
                           e.stopPropagation();
@@ -265,6 +289,94 @@ export const GroupsHome: React.FC<GroupsHomeProps> = ({
                   </div>
                 );
               })}
+            </div>
+          )}
+
+          {/* Archived Groups & Quick Splits (hidden by default, reopen or restore anytime) */}
+          {archivedItems.length > 0 && (
+            <div className="space-y-2.5 pt-2">
+              <button
+                type="button"
+                onClick={() => setShowArchived((v) => !v)}
+                className="flex w-full items-center justify-between rounded-xl border border-slate-800/70 bg-slate-900/40 px-3.5 py-2.5 text-xs font-semibold text-slate-400 hover:text-slate-200"
+              >
+                <span className="flex items-center gap-2">
+                  <Archive className="h-3.5 w-3.5 text-slate-500" />
+                  Archived ({archivedItems.length})
+                </span>
+                {showArchived ? (
+                  <ChevronDown className="h-4 w-4" />
+                ) : (
+                  <ChevronRight className="h-4 w-4" />
+                )}
+              </button>
+
+              {showArchived && (
+                <div className="space-y-2">
+                  {archivedItems.map((item) => {
+                    const firstBill = item.isSingleBill ? getFirstBill(item) : undefined;
+                    const title = firstBill?.title || item.name;
+                    const isHostOrLocal =
+                      !item.cloudSynced || !item.hostUid || authUser?.uid === item.hostUid;
+                    return (
+                      <div
+                        key={item.id}
+                        onClick={() => onSelectGroup(item.id)}
+                        className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-slate-800/60 bg-slate-900/35 p-3.5 opacity-80 transition hover:border-slate-700 hover:opacity-100 active:scale-[0.99]"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <h3 className="truncate text-sm font-semibold text-slate-300">
+                            {title}
+                          </h3>
+                          <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-400">
+                            {item.isSingleBill ? 'Quick Split' : 'Group'}
+                          </span>
+                          {item.cloudSynced && (
+                            <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300">
+                              <Cloud className="h-2.5 w-2.5" /> Live
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onToggleArchiveGroup(item.id);
+                            }}
+                            className="rounded-lg p-1.5 text-amber-400 hover:bg-amber-400/10"
+                            title="Unarchive (restore to main list)"
+                          >
+                            <ArchiveRestore className="h-4 w-4" />
+                          </button>
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const msg = isHostOrLocal
+                                ? item.cloudSynced
+                                  ? `Delete "${title}" for everyone?`
+                                  : `Delete "${title}"?`
+                                : `Remove "${title}" from your device?`;
+                              if (confirm(msg)) {
+                                onDeleteGroup(item.id);
+                              }
+                            }}
+                            className="rounded-lg p-1.5 text-slate-600 hover:bg-rose-500/10 hover:text-rose-400"
+                            title={isHostOrLocal ? 'Delete permanently' : 'Remove from your device'}
+                          >
+                            {isHostOrLocal ? (
+                              <Trash2 className="h-4 w-4" />
+                            ) : (
+                              <LogOut className="h-4 w-4" />
+                            )}
+                          </button>
+                          <ChevronRight className="h-4 w-4 text-slate-500" />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>

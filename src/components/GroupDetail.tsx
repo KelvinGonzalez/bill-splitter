@@ -97,6 +97,9 @@ export const GroupDetail: React.FC<GroupDetailProps> = ({
   const handleClaimPerson = (personId: string) => {
     if (!authUser) return;
     const myApps = userProfile.paymentApps;
+    const myName = userProfile.displayName.trim();
+    const useMyName =
+      Boolean(myName) && myName.toLowerCase() !== 'me' && myName.toLowerCase() !== 'you';
     onUpdateGroup({
       ...group,
       people: group.people.map((p) => {
@@ -105,6 +108,7 @@ export const GroupDetail: React.FC<GroupDetailProps> = ({
             ...p,
             uid: authUser.uid,
             email: authUser.email,
+            name: useMyName ? myName : p.name,
             paymentApps: myApps.length > 0 ? [...myApps] : p.paymentApps,
           };
         }
@@ -443,13 +447,23 @@ export const GroupDetail: React.FC<GroupDetailProps> = ({
                                 ? `Even split ÷ ${evenCount}`
                                 : `${itemCount} ${itemCount === 1 ? 'item' : 'items'}`}
                             </span>
-                            {bill.createdByName &&
-                              authUser &&
-                              bill.createdByUid !== authUser.uid && (
-                                <span className="text-[11px] text-slate-500">
-                                  • by {bill.createdByName}
-                                </span>
-                              )}
+                            {(() => {
+                              if (!authUser || bill.createdByUid === authUser.uid) return null;
+                              const matched = bill.createdByUid
+                                ? group.people.find((p) => p.uid === bill.createdByUid)
+                                : undefined;
+                              const name = matched?.name || bill.createdByName || '';
+                              if (
+                                !name ||
+                                name.toLowerCase() === 'me' ||
+                                name.toLowerCase() === 'you'
+                              ) {
+                                return null;
+                              }
+                              return (
+                                <span className="text-[11px] text-slate-500">• by {name}</span>
+                              );
+                            })()}
                           </div>
                         </div>
 

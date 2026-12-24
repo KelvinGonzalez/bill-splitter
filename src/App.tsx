@@ -1,5 +1,5 @@
 import { useEffect, useState, useMemo, useRef } from 'react';
-import { Cloud, Loader2, X } from 'lucide-react';
+import { Cloud, Loader2, Smartphone, X } from 'lucide-react';
 import {
   AuthUser,
   Bill,
@@ -31,6 +31,7 @@ import {
   deletePaymentFromCloud,
   getLocalUserProfile,
   joinGroupFromCloud,
+  linkDeviceFromInput,
   loadCloudUserProfile,
   publishGroupToCloud,
   saveCloudUserProfile,
@@ -44,9 +45,9 @@ import {
 import { GroupsHome } from './components/GroupsHome';
 import { GroupDetail } from './components/GroupDetail';
 import { BillEditor } from './components/BillEditor';
-import { DriveSettingsModal } from './components/DriveSettingsModal';
 import { ShareGroupModal } from './components/ShareGroupModal';
 import { ProfileModal } from './components/ProfileModal';
+import { shouldIgnoreAppPopState, useBackToClose } from './utils/useBackToClose';
 
 interface PendingJoin {
   groupId: string;
@@ -67,6 +68,15 @@ function parseJoinHash(): PendingJoin | null {
   };
 }
 
+function parseDeviceLinkHash(): string | null {
+  const hash = window.location.hash || '';
+  if (!hash.startsWith('#/link')) return null;
+  const qIndex = hash.indexOf('?');
+  if (qIndex === -1) return null;
+  const params = new URLSearchParams(hash.slice(qIndex + 1));
+  return params.get('k')?.trim() || null;
+}
+
 export default function App() {
   const [loaded, setLoaded] = useState(false);
   const [groups, setGroups] = useState<Group[]>([]);
@@ -75,16 +85,37 @@ export default function App() {
 
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [activeBillId, setActiveBillId] = useState<string | null>(null);
+  const [archivedIds, setArchivedIds] = useState<Set<string>>(() => {
+    try {
+      const raw = localStorage.getItem('billsplitter_archived_ids');
+      return new Set(raw ? (JSON.parse(raw) as string[]) : []);
+    } catch {
+      return new Set();
+    }
+  });
+
+  const handleToggleArchiveGroup = (groupId: string) => {
+    setArchivedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(groupId)) next.delete(groupId);
+      else next.add(groupId);
+      localStorage.setItem('billsplitter_archived_ids', JSON.stringify(Array.from(next)));
+      return next;
+    });
+  };
 
   // Firebase Auth, User Profile & real-time cloud sync state
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [userProfile, setUserProfile] = useState<UserProfile>(() => getLocalUserProfile());
   const [showProfile, setShowProfile] = useState(false);
-  const [showCloudSettings, setShowCloudSettings] = useState(false);
   const [showShareGroup, setShowShareGroup] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [pendingJoin, setPendingJoin] = useState<PendingJoin | null>(() => parseJoinHash());
   const [joinError, setJoinError] = useState<string | null>(null);
+  const [pendingDeviceToken, setPendingDeviceToken] = useState<string | null>(() =>
+    parseDeviceLinkHash()
+  );
+  const [deviceLinkError, setDeviceLinkError] = useState<string | null>(null);
 
   const billSyncTimerRef = useRef<number | null>(null);
   const groupSyncTimerRef = useRef<number | null>(null);
@@ -114,6 +145,15 @@ export default function App() {
 
   const navigateBack = (fallbackGroupId: string | null = null) => {
     flushPendingBillSync();
+    if (fallbackGroupId === null) {
+      // Going straight back to Home (e.g. from a Quick Split or Group) — never land on an intermediate state
+      setActiveBillId(null);
+      setActiveGroupId(null);
+      if (historyDepthRef.current > 0) {
+        window.history.back();
+      }
+      return;
+    }
     if (historyDepthRef.current > 0) {
       window.history.back();
     } else {
@@ -122,9 +162,14 @@ export default function App() {
     }
   };
 
+  // Mobile/browser Back button closes Profile & Share modals before leaving the current screen
+  useBackToClose(showProfile, () => setShowProfile(false));
+  useBackToClose(showShareGroup, () => setShowShareGroup(false));
+
   // Handle Android / browser Back button so it navigates inside the app instead of closing it
   useEffect(() => {
     const onPopState = (e: PopStateEvent) => {
+      if (shouldIgnoreAppPopState()) return;
       flushPendingBillSync();
       historyDepthRef.current = Math.max(0, historyDepthRef.current - 1);
       const state = e.state as { bsNav?: boolean; groupId?: string | null; billId?: string | null } | null;
@@ -268,13 +313,18 @@ export default function App() {
 
   // Home page stays 100% local (0 Firestore reads/streams until you open a group or quick split)
 
-  // Listen for #/join?groupId=... invite links
+  // Listen for #/join?groupId=... and #/link?k=... deep links
   useEffect(() => {
     const onHash = () => {
       const parsed = parseJoinHash();
       if (parsed) {
         setPendingJoin(parsed);
         setJoinError(null);
+      }
+      const linkToken = parseDeviceLinkHash();
+      if (linkToken) {
+        setPendingDeviceToken(linkToken);
+        setDeviceLinkError(null);
       }
     };
     window.addEventListener('hashchange', onHash);
@@ -358,6 +408,7 @@ export default function App() {
   };
 
   const handleSaveProfile = async (nextProfile: UserProfile) => {
+    const newName = nextProfile.displayName.trim();
     const merged: UserProfile = {
       ...nextProfile,
       joinedGroups: userProfile.joinedGroups ?? [],
@@ -365,37 +416,15 @@ export default function App() {
     saveLocalUserProfile(merged);
     setUserProfile(merged);
     if (authUser) {
+      setAuthUser((prev) => (prev ? { ...prev, name: newName } : prev));
+      // Single write to users/{uid} — no fan-out writes across old groups or bills!
       void saveCloudUserProfile(authUser.uid, merged);
-      // Propagate updated payment apps to any group where this user has claimed a person
-      const updatedGroups: Group[] = [];
-      for (const g of groups) {
-        const hasMe = g.people.some((p) => p.uid === authUser.uid);
-        if (!hasMe) continue;
-        const nextGroup: Group = {
-          ...g,
-          people: g.people.map((p) =>
-            p.uid === authUser.uid
-              ? { ...p, paymentApps: [...nextProfile.paymentApps] }
-              : p
-          ),
-          updatedAt: Date.now(),
-        };
-        updatedGroups.push(nextGroup);
-        await saveGroup(nextGroup);
-        if (nextGroup.cloudSynced) {
-          void syncGroupMetaToCloud(nextGroup).catch(() => {});
-        }
-      }
-      if (updatedGroups.length > 0) {
-        const byId = new Map(updatedGroups.map((g) => [g.id, g]));
-        setGroups((prev) => prev.map((g) => byId.get(g.id) ?? g));
-      }
     }
   };
 
   const handleCreateGroup = async (name: string, memberNames: string[]) => {
     const now = Date.now();
-    const myName = userProfile.displayName || authUser?.name?.split(' ')[0] || 'Me';
+    const myName = userProfile.displayName.trim();
     const initialPeople: Person[] = [
       {
         ...DEFAULT_PEOPLE[0],
@@ -444,6 +473,13 @@ export default function App() {
     const target = groups.find((g) => g.id === groupId);
     await deleteGroupCascade(groupId);
     removeUserJoinedGroup(groupId);
+    setArchivedIds((prev) => {
+      if (!prev.has(groupId)) return prev;
+      const next = new Set(prev);
+      next.delete(groupId);
+      localStorage.setItem('billsplitter_archived_ids', JSON.stringify(Array.from(next)));
+      return next;
+    });
     setGroups((prev) => prev.filter((g) => g.id !== groupId));
     setAllBills((prev) => prev.filter((b) => b.groupId !== groupId));
     if (activeGroupId === groupId) {
@@ -459,19 +495,23 @@ export default function App() {
   const handleAddBillToGroup = async (group: Group) => {
     const now = Date.now();
     const groupBillCount = allBills.filter((b) => b.groupId === group.id).length;
+    const myPersonId =
+      (authUser ? group.people.find((p) => p.uid === authUser.uid)?.id : undefined) ??
+      group.people[0]?.id ??
+      'p1';
     const newBill: Bill = {
       id: `bill_${now}_${Math.random().toString(36).slice(2, 6)}`,
       groupId: group.id,
       title: `Bill #${groupBillCount + 1}`,
       createdAt: now,
       updatedAt: now,
-      paidByPersonId: group.people[0]?.id ?? 'p1',
+      paidByPersonId: myPersonId,
       highlights: [],
       manualTotal: null,
       manualTip: null,
       createdByUid: authUser?.uid,
       createdByEmail: authUser?.email,
-      createdByName: authUser?.name,
+      createdByName: userProfile.displayName || authUser?.name || undefined,
     };
     await saveBill(newBill);
     setAllBills((prev) => [newBill, ...prev]);
@@ -487,7 +527,7 @@ export default function App() {
       month: 'short',
       day: 'numeric',
     });
-    const myName = userProfile.displayName || authUser?.name?.split(' ')[0] || 'Me';
+    const myName = userProfile.displayName.trim();
     const singleGroup: Group = {
       id: `qs_${now}_${Math.random().toString(36).slice(2, 6)}`,
       name: `Quick Split (${dateLabel})`,
@@ -518,7 +558,7 @@ export default function App() {
       manualTip: null,
       createdByUid: authUser?.uid,
       createdByEmail: authUser?.email,
-      createdByName: authUser?.name,
+      createdByName: userProfile.displayName || authUser?.name || undefined,
     };
     await saveGroup(singleGroup);
     await saveBill(newBill);
@@ -668,11 +708,23 @@ export default function App() {
         navigateTo(joined.id, null);
       }
     } catch (err) {
-      if (err instanceof Error && err.message === 'NO_FIREBASE_CONFIG') {
-        setShowCloudSettings(true);
-        return;
-      }
       setJoinError(err instanceof Error ? err.message : 'Failed to join group');
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleConfirmDeviceLink = async () => {
+    if (!pendingDeviceToken) return;
+    setDeviceLinkError(null);
+    setSyncing(true);
+    try {
+      const linkedUser = await linkDeviceFromInput(pendingDeviceToken);
+      setAuthUser(linkedUser);
+      setPendingDeviceToken(null);
+      window.history.replaceState(null, '', window.location.pathname);
+    } catch (err) {
+      setDeviceLinkError(err instanceof Error ? err.message : 'Failed to link device');
     } finally {
       setSyncing(false);
     }
@@ -686,6 +738,35 @@ export default function App() {
     );
   }
 
+  const resolveDisplayPeople = (group: Group): Person[] => {
+    const myName = userProfile.displayName.trim();
+    const isMyOwnEntry = (p: Person) =>
+      (authUser && p.uid === authUser.uid) ||
+      (!p.uid && p.id === 'p1' && (!group.hostUid || !authUser || group.hostUid === authUser.uid));
+
+    return group.people.map((p) => {
+      const lower = p.name.trim().toLowerCase();
+      if (isMyOwnEntry(p)) {
+        // On your own device, reflect your Profile display name (or "Me" in UI only if unset)
+        if (myName && myName.toLowerCase() !== 'me' && myName.toLowerCase() !== 'you') {
+          return { ...p, name: myName };
+        }
+        return { ...p, name: p.name.trim() || 'Me' };
+      }
+      // On another user's device, never display empty or someone else's "Me"/"You"
+      if (!lower || lower === 'me' || lower === 'you') {
+        const isHost =
+          (group.hostUid && p.uid === group.hostUid) || (!p.uid && p.id === 'p1');
+        return { ...p, name: isHost ? 'Host' : 'Member' };
+      }
+      return p;
+    });
+  };
+
+  const displayActiveGroup = activeGroup
+    ? { ...activeGroup, people: resolveDisplayPeople(activeGroup) }
+    : null;
+
   const isActiveBillReadOnly = Boolean(
     activeGroup?.cloudSynced &&
       activeBill?.createdByUid &&
@@ -694,21 +775,34 @@ export default function App() {
 
   return (
     <>
-      {activeGroup && activeBill ? (
+      {displayActiveGroup && activeBill ? (
         <BillEditor
           bill={activeBill}
-          people={activeGroup.people}
+          people={displayActiveGroup.people}
           readOnly={isActiveBillReadOnly}
-          isDriveSynced={Boolean(activeGroup.cloudSynced)}
+          isDriveSynced={Boolean(displayActiveGroup.cloudSynced)}
           syncing={syncing}
           onOpenShare={() => setShowShareGroup(true)}
-          onBack={() => navigateBack(activeGroup.isSingleBill ? null : activeGroup.id)}
+          onBack={() =>
+            navigateBack(displayActiveGroup.isSingleBill ? null : displayActiveGroup.id)
+          }
           onUpdateBill={(b) => void handleUpdateBill(b)}
           onUpdatePeople={(p) => void handleUpdateGroupPeople(p)}
         />
-      ) : activeGroup ? (
+      ) : displayActiveGroup && displayActiveGroup.isSingleBill ? (
+        <div className="flex h-full w-full flex-col items-center justify-center gap-3 bg-slate-950 text-slate-400 text-sm">
+          <Loader2 className="h-5 w-5 animate-spin text-amber-400" />
+          <span>Loading quick split...</span>
+          <button
+            onClick={() => navigateBack(null)}
+            className="mt-2 rounded-xl border border-slate-700 px-3.5 py-1.5 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+          >
+            Back to Home
+          </button>
+        </div>
+      ) : displayActiveGroup ? (
         <GroupDetail
-          group={activeGroup}
+          group={displayActiveGroup}
           bills={activeGroupBills}
           payments={groupPayments}
           authUser={authUser}
@@ -716,8 +810,8 @@ export default function App() {
           onOpenShare={() => setShowShareGroup(true)}
           onBack={() => navigateBack(null)}
           onUpdateGroup={(g) => void handleUpdateGroup(g)}
-          onAddBill={() => void handleAddBillToGroup(activeGroup)}
-          onOpenBill={(billId) => navigateTo(activeGroup.id, billId)}
+          onAddBill={() => void handleAddBillToGroup(displayActiveGroup)}
+          onOpenBill={(billId) => navigateTo(displayActiveGroup.id, billId)}
           onDeleteBill={(billId) => void handleDeleteBill(billId)}
           onRecordPayment={(p) => void handleRecordPayment(p)}
           onDeletePayment={(id) => void handleDeletePayment(id)}
@@ -726,32 +820,26 @@ export default function App() {
         <GroupsHome
           groups={groups}
           allBills={allBills}
+          archivedIds={archivedIds}
           authUser={authUser}
           userProfile={userProfile}
           onOpenProfile={() => setShowProfile(true)}
-          onOpenCloudSettings={() => setShowCloudSettings(true)}
           onSelectGroup={handleSelectGroupOrQuickSplit}
           onCreateGroup={(name, memberNames) => void handleCreateGroup(name, memberNames)}
           onDeleteGroup={(id) => void handleDeleteGroup(id)}
+          onToggleArchiveGroup={handleToggleArchiveGroup}
           onQuickReceipt={() => void handleQuickReceipt()}
         />
       )}
 
-      {/* Global User Profile Modal (display name & payment apps) */}
+      {/* Global User Profile & Link Another Device Modal */}
       <ProfileModal
         open={showProfile}
         profile={userProfile}
         authUser={authUser}
         onSave={(p) => void handleSaveProfile(p)}
+        onDeviceLinked={(u) => setAuthUser(u)}
         onClose={() => setShowProfile(false)}
-      />
-
-      {/* Firebase Cloud Settings Modal */}
-      <DriveSettingsModal
-        open={showCloudSettings}
-        user={authUser}
-        onUserChange={setAuthUser}
-        onClose={() => setShowCloudSettings(false)}
       />
 
       {/* Share / Live Sync Group Modal */}
@@ -763,10 +851,7 @@ export default function App() {
           syncing={syncing}
           onClose={() => setShowShareGroup(false)}
           onEnableSync={handleEnableGroupSync}
-          onOpenCloudSettings={() => {
-            setShowShareGroup(false);
-            setShowCloudSettings(true);
-          }}
+          onOpenCloudSettings={() => setShowShareGroup(false)}
         />
       )}
 
@@ -792,8 +877,8 @@ export default function App() {
 
             <p className="text-sm text-slate-300">
               You were invited to join{' '}
-              <strong className="text-amber-300">{pendingJoin.name}</strong>. Sign in with Google
-              to view the highlighted receipts and settle up in real time.
+              <strong className="text-amber-300">{pendingJoin.name}</strong>. View highlighted
+              receipts and settle up in real time — no account needed.
             </p>
 
             {joinError && (
@@ -812,7 +897,54 @@ export default function App() {
               ) : (
                 <Cloud className="h-4 w-4" />
               )}
-              {syncing ? 'Joining...' : 'Sign in with Google & Join'}
+              {syncing ? 'Joining...' : 'Join Group'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Link Private Device Identity via #/link?k=... */}
+      {pendingDeviceToken && (
+        <div className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 backdrop-blur-sm sm:items-center sm:p-4">
+          <div className="w-full max-w-md rounded-t-2xl border border-slate-800 bg-slate-900 p-5 shadow-2xl sm:rounded-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Smartphone className="h-5 w-5 text-sky-400" />
+                <h3 className="text-base font-bold text-white">Link This Device</h3>
+              </div>
+              <button
+                onClick={() => {
+                  setPendingDeviceToken(null);
+                  window.history.replaceState(null, '', window.location.pathname);
+                }}
+                className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <p className="text-sm text-slate-300">
+              Switch this browser to your synced device identity? This will restore your profile,
+              payment apps, synced groups, and host/poster permissions here.
+            </p>
+
+            {deviceLinkError && (
+              <div className="rounded-xl border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
+                {deviceLinkError}
+              </div>
+            )}
+
+            <button
+              onClick={() => void handleConfirmDeviceLink()}
+              disabled={syncing}
+              className="flex w-full items-center justify-center gap-2 rounded-xl bg-amber-400 py-3 text-sm font-bold text-slate-950 hover:bg-amber-300 disabled:opacity-50"
+            >
+              {syncing ? (
+                <Loader2 className="h-4 w-4 animate-spin" />
+              ) : (
+                <Smartphone className="h-4 w-4" />
+              )}
+              {syncing ? 'Linking device...' : 'Link Device & Restore Groups'}
             </button>
           </div>
         </div>
