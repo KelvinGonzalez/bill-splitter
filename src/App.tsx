@@ -578,8 +578,20 @@ export default function App() {
   };
 
   const handleUpdateBill = async (updated: Bill) => {
-    await saveBill(updated);
+    // Update React state synchronously first so rapid typing / tapping Share never lags by 1 char
     setAllBills((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+
+    if (activeGroup?.isSingleBill && updated.title !== activeGroup.name) {
+      const renamedGroup: Group = {
+        ...activeGroup,
+        name: updated.title,
+        updatedAt: Date.now(),
+      };
+      setGroups((prev) => prev.map((g) => (g.id === renamedGroup.id ? renamedGroup : g)));
+      void saveGroup(renamedGroup);
+    }
+
+    await saveBill(updated);
 
     // Debounced (2s) auto-sync to Firestore so rapid highlighting batches into 1 write
     if (activeGroup?.cloudSynced && authUser) {
@@ -846,7 +858,11 @@ export default function App() {
       {activeGroup && (
         <ShareGroupModal
           open={showShareGroup}
-          group={activeGroup}
+          group={
+            activeGroup.isSingleBill && activeBill
+              ? { ...activeGroup, name: activeBill.title || activeGroup.name }
+              : activeGroup
+          }
           user={authUser}
           syncing={syncing}
           onClose={() => setShowShareGroup(false)}

@@ -491,6 +491,7 @@ export async function syncBillToCloud(group: Group, bill: Bill): Promise<Bill> {
 
   await updateDoc(doc(db, 'groups', group.id), {
     [`billsById.${bill.id}`]: stripUndefined(enriched),
+    ...(group.isSingleBill ? { name: bill.title } : {}),
     updatedAt: Date.now(),
   });
   return enriched;
